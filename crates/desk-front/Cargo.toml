@@ -12,3 +12,20 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+desk-localapi.workspace = true
+ed25519-dalek = "2"
+futures-util.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml = "0.9"
+tower-http.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

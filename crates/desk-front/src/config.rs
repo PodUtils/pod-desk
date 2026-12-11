@@ -10,18 +10,6 @@ pub const DEFAULT_PATH: &str = r"C:\ProgramData\pod-desk\front.toml";
 #[cfg(not(windows))]
 pub const DEFAULT_PATH: &str = "/etc/pod-desk/front.toml";
 
-pub fn path_arg(args: &[String]) -> anyhow::Result<PathBuf> {
-    let mut it = args.iter();
-    let mut path = PathBuf::from(DEFAULT_PATH);
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--config" => path = it.next().context("--config needs a path")?.into(),
-            other => anyhow::bail!("unknown argument {other}"),
-        }
-    }
-    Ok(path)
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrontConfig {
@@ -55,6 +43,15 @@ pub struct FrontConfig {
     /// 0: never end a desktop session on idle.
     #[serde(default)]
     pub idle_close_min: u32,
+    /// DERP region codes counted as `private-derp` (our region 901, spec §10.2); others are `public-derp`.
+    #[serde(default)]
+    pub private_derp_regions: Vec<String>,
+    /// tailscaled's LocalAPI (Unix socket path on Linux, named pipe on Windows).
+    #[serde(default = "default_localapi")]
+    pub localapi: String,
+    /// The session sockets' directory (`session-USER.sock`).
+    #[serde(default = "default_run_dir")]
+    pub run_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -106,6 +103,12 @@ fn default_web_dir() -> PathBuf {
 fn default_state_dir() -> PathBuf {
     "/var/lib/pod-desk".into()
 }
+fn default_localapi() -> String {
+    desk_localapi::DEFAULT_SOCKET.into()
+}
+fn default_run_dir() -> PathBuf {
+    "/run/pod-desk".into()
+}
 fn default_encoder() -> String {
     "openh264".into()
 }
@@ -144,6 +147,10 @@ impl FrontConfig {
             "encoder: openh264 or x264"
         );
         anyhow::ensure!(!self.cap_name.is_empty(), "cap_name is empty");
+        anyhow::ensure!(
+            !self.session_user.is_empty() && self.session_user != "root",
+            "session_user must name an unprivileged user"
+        );
         Ok(())
     }
 }

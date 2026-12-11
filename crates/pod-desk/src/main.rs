@@ -9,9 +9,6 @@
 //! | `check [--json]`| root |
 //! | `version --json`| any |
 
-#[allow(dead_code)] // fields are read by the front as it is built (M1)
-mod config;
-
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: pod-desk <front|session|relay|mcp|check|version> [args]
@@ -72,11 +69,15 @@ fn run(cmd: &str, rest: Vec<String>) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         "front" => {
-            let path = config::path_arg(&rest)?;
-            let cfg = config::FrontConfig::load(&path)?;
+            let path = config_path(&rest)?;
+            let cfg = desk_front::config::FrontConfig::load(&path)?;
             init_logging();
-            tracing::info!(machine = %cfg.machine, origin = %cfg.origin, "front config loaded");
-            anyhow::bail!("front: not built yet (M1/M2)")
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?
+                .block_on(desk_front::run(cfg))?;
+            Ok(ExitCode::SUCCESS)
         }
         "session" => session(rest),
         "relay" | "mcp" | "check" => anyhow::bail!("{cmd}: not built yet"),
@@ -89,6 +90,23 @@ fn run(cmd: &str, rest: Vec<String>) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::from(2))
         }
     }
+}
+
+fn config_path(args: &[String]) -> anyhow::Result<std::path::PathBuf> {
+    let mut it = args.iter();
+    let mut path = std::path::PathBuf::from(desk_front::config::DEFAULT_PATH);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--config" => {
+                path = it
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--config needs a path"))?
+                    .into()
+            }
+            other => anyhow::bail!("unknown argument {other}"),
+        }
+    }
+    Ok(path)
 }
 
 #[cfg(target_os = "linux")]

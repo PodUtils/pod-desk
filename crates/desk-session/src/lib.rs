@@ -114,6 +114,9 @@ impl Config {
 
 /// Runs the session (prototype behaviour: its own web front on `cfg.socket` / `cfg.tcp`).
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
+    // ring, as ironrdp-server's `rustls-ring` feature uses (deprecated upstream for lacking PQ key exchange;
+    // the TLS here is never on the wire: tailscaled terminates the browser's TLS).
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let identity = TlsIdentityCtx::init_from_paths(&cfg.cert, &cfg.key).context("TLS identity")?;
     let acceptor = identity.make_acceptor().context("TLS acceptor")?;

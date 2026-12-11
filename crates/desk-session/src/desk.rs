@@ -266,10 +266,10 @@ fn pipeline(
     let min_interval = Duration::from_micros(1_000_000 / u64::from(cfg.max_fps.max(1)));
     let mut drain = [0u8; 64];
     sh.acks.lock().unwrap().clear();
-    if let Ok(n) = x.release_all_input() {
-        if n > 0 {
-            info!(n, "released keys/buttons left down by the previous connection");
-        }
+    if let Ok(n) = x.release_all_input()
+        && n > 0
+    {
+        info!(n, "released keys/buttons left down by the previous connection");
     }
     info!(g_id, egfx = gfx.is_some(), w = x.width, h = x.height, "pipeline start");
 
@@ -281,12 +281,12 @@ fn pipeline(
         }
         flow.expire(now);
 
-        if let Some((w, h)) = sh.pending_layout.lock().unwrap().take() {
-            if (w, h) != (x.width, x.height) {
-                if let Err(e) = xrandr_resize(&cfg.display, w, h) {
-                    warn!(%e, "resize");
-                }
-            }
+        let layout = sh.pending_layout.lock().unwrap().take();
+        if let Some((w, h)) = layout
+            && (w, h) != (x.width, x.height)
+            && let Err(e) = xrandr_resize(&cfg.display, w, h)
+        {
+            warn!(%e, "resize");
         }
 
         let ev = x.drain()?;
@@ -301,17 +301,20 @@ fn pipeline(
         }
         if ev.cursor || cursor_dirty {
             cursor_dirty = false;
-            if let Ok(c) = x.cursor() {
-                if c.width > 0 && c.height > 0 && c.width <= 96 && c.height <= 96 {
-                    let _ = tx.send(DisplayUpdate::RGBAPointer(RGBAPointer {
-                        cache_index: 0,
-                        width: c.width,
-                        height: c.height,
-                        hot_x: c.hot_x,
-                        hot_y: c.hot_y,
-                        data: c.bgra_bottom_up,
-                    }));
-                }
+            if let Ok(c) = x.cursor()
+                && c.width > 0
+                && c.height > 0
+                && c.width <= 96
+                && c.height <= 96
+            {
+                let _ = tx.send(DisplayUpdate::RGBAPointer(RGBAPointer {
+                    cache_index: 0,
+                    width: c.width,
+                    height: c.height,
+                    hot_x: c.hot_x,
+                    hot_y: c.hot_y,
+                    data: c.bgra_bottom_up,
+                }));
             }
         }
 
@@ -349,7 +352,7 @@ fn pipeline(
             }
             let (w, h) = (x.width, x.height);
             let need_new = !matches!(surface, Some((_, sw, sh_)) if (sw, sh_) == (w, h))
-                || !surface.is_some_and(|(id, _, _)| server.get_surface(id).is_some());
+                || surface.is_none_or(|(id, _, _)| server.get_surface(id).is_none());
             if need_new {
                 if surface.is_some() || server.surface_ids().next().is_some() {
                     server.resize(w, h);

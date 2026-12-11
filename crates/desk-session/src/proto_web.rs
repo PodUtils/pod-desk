@@ -4,8 +4,8 @@
 //! - GET  /            the web client (static files);
 //! - POST /api/ticket  single-use, 60 s ticket for the caller's Tailscale login (no password anywhere);
 //! - GET  /rdp         WebSocket: RDCleanPath request (ticket in proxy_auth, X.224 inside), answered by
-//!                     this server's own X.224 confirm + its certificate, then plain RDP over the socket
-//!                     (TLS is the browser's HTTPS to tailscaled; RdpServer runs with TransportTls::AlreadyDone).
+//!   this server's own X.224 confirm + its certificate, then plain RDP over the socket
+//!   (TLS is the browser's HTTPS to tailscaled; RdpServer runs with TransportTls::AlreadyDone).
 
 use std::collections::HashMap;
 use std::net::IpAddr;

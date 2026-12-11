@@ -36,7 +36,8 @@ mkdir -p "$OUT"
 # re-runs itself under `ra-lock x` (writer preference over builds) and holds it only for its own run.
 if [ "${RA_LOCK_HELD:-0}" != 1 ]; then
   [ -f "$0" ] || { echo "run as a file (ra-lock re-exec), or under bed-linux.sh run --lock" >&2; exit 2; }
-  exec env RA_LOCK_HELD=1 ra-lock x bash "$0" "$@"
+  # A hard limit: a hung browser must never hold the bed (each x run under 30 min).
+  exec env RA_LOCK_HELD=1 ra-lock x timeout -k 10 1500 bash "$0" "$@"
 fi
 say "start: $TAG, bin $BIN, rows [$ROWS], profiles [$PROFILES], quota $QUOTA, out $OUT"
 
@@ -58,6 +59,9 @@ netem() {
 }
 STOP="tailscale serve --https=$PORT off; systemctl stop ra-b1s-session ra-b1s-desktop; rm -rf $RUN"
 cleanup() {
+  # Every driver and its Chrome: none may outlive the run (they would keep the bed busy).
+  sudo pkill -9 -u "$USER" -f "$HOME/b1s/driver/drive-pd.mjs" 2>/dev/null
+  sudo pkill -9 -u "$USER" -f "/tmp/pd-chrome-" 2>/dev/null
   sudo pkill -u $U -x xdotool 2>/dev/null; sudo pkill -u $U -x ffplay 2>/dev/null
   sudo sh -c "$STOP" >/dev/null 2>&1
   netem off
@@ -136,9 +140,9 @@ one() { # profile row
   wl=$row
   if [ "$row" = probe ]; then wl=idle; extra="--probes 20"; secs=5; fi
   # shellcheck disable=SC2024,SC2086
-  sudo ip netns exec "$RA_NETNS" sudo -u "$USER" env HOME="$HOME" \
+  sudo ip netns exec "$RA_NETNS" sudo -u "$USER" env HOME="$HOME" timeout -k 5 $((secs + 90)) \
     "$NODE" "$HOME/b1s/driver/drive-pd.mjs" --url "https://$FQDN:$PORT/?engine=upstream&size=1920x1080" \
-    --proxy "$RA_SOCKS" --seconds "$secs" --settle 8 --tag "$tag" --out "$OUT" $extra > "$OUT/d-$tag.txt" 2>&1 &
+    --proxy "$RA_SOCKS" --seconds "$secs" --settle 8 --tag "$tag" --out "$OUT" $extra > "$OUT/d-$tag.txt" 2>&1 8>&- 9>&- &
   local drv=$!
   sleep 4; start_wl "$wl"
   sleep 6

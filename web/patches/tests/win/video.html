@@ -1,0 +1,9 @@
+<!doctype html><html><head><meta charset="utf-8"><title>h264 test video</title>
+<style>html,body{margin:0;background:#202020;color:#ccc;font:16px sans-serif}video{display:block;margin:40px auto 10px;width:1280px;height:720px;background:#000}p{text-align:center}</style></head>
+<body><video id="v" autoplay loop playsinline></video><p id="s"></p>
+<script>
+const v=document.getElementById('v'), s=document.getElementById('s');
+const src=new URLSearchParams(location.search).get('src')||'video.mp4';
+v.src=src; v.play().catch(e=>s.textContent='play failed: '+e);
+setInterval(()=>{const q=v.getVideoPlaybackQuality?.(); s.textContent=`${src} t=${v.currentTime.toFixed(1)} decoded=${q?.totalVideoFrames} dropped=${q?.droppedVideoFrames} err=${v.error?.code??'-'}`;},500);
+</script></body></html>

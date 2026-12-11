@@ -215,9 +215,7 @@ impl Flow {
             return usize::MAX;
         }
         let rtt_s = (self.min_rtt().unwrap_or(20.0).max(20.0) + 30.0) / 1000.0;
-        let rate = self
-            .delivery_rate_bps(now)
-            .max(f64::from(self.bitrate_kbps) * 1000.0);
+        let rate = self.delivery_rate_bps(now).max(f64::from(self.bitrate_kbps) * 1000.0);
         ((2.0 * rate / 8.0 * rtt_s) as usize).max(512 * 1024)
     }
 
@@ -289,11 +287,7 @@ impl Flow {
         {
             self.rtt_samples.pop_front();
         }
-        self.min_rtt_ms = self
-            .rtt_samples
-            .iter()
-            .map(|(_, r)| *r)
-            .fold(f64::INFINITY, f64::min);
+        self.min_rtt_ms = self.rtt_samples.iter().map(|(_, r)| *r).fold(f64::INFINITY, f64::min);
         self.acked.push_back((now, bytes));
         while self
             .acked
@@ -317,10 +311,7 @@ impl Flow {
 
     /// Delay-based AIMD every 250 ms inside the road's bounds. Returns the new target when it changed.
     pub fn adjust(&mut self, now: Instant) -> Option<u32> {
-        if self.fixed_bitrate
-            || now.duration_since(self.last_adjust) < ADJUST_EVERY
-            || self.srtt_ms == 0.0
-        {
+        if self.fixed_bitrate || now.duration_since(self.last_adjust) < ADJUST_EVERY || self.srtt_ms == 0.0 {
             return None;
         }
         self.last_adjust = now;
@@ -335,9 +326,7 @@ impl Flow {
         } else if queue_ms < threshold / 2.0 {
             self.bitrate_kbps = (f64::from(self.bitrate_kbps) * 1.05) as u32 + 100;
         }
-        self.bitrate_kbps = self
-            .bitrate_kbps
-            .clamp(self.bounds.min_kbps, self.bounds.cap_kbps);
+        self.bitrate_kbps = self.bitrate_kbps.clamp(self.bounds.min_kbps, self.bounds.cap_kbps);
         self.bytes_limited_since_adjust = false;
         (self.bitrate_kbps != old).then_some(self.bitrate_kbps)
     }
@@ -345,9 +334,7 @@ impl Flow {
     /// Per-frame byte budget at the current target and frame rate (fps clamped to 5..=fps cap, so an
     /// idle second does not make the first motion frame's budget unbounded).
     pub fn frame_budget(&self, now: Instant) -> usize {
-        let fps = self
-            .acked_fps(now)
-            .clamp(5.0, f64::from(self.bounds.fps_cap.max(5)));
+        let fps = self.acked_fps(now).clamp(5.0, f64::from(self.bounds.fps_cap.max(5)));
         (f64::from(self.bitrate_kbps) * 1000.0 / (8.0 * fps)) as usize
     }
 
@@ -406,13 +393,9 @@ impl Flow {
 /// The picture size for a client size, the road's max size and a scale step (even dimensions).
 pub fn target_size(client: (u16, u16), bounds: &Bounds, step: usize) -> (u16, u16) {
     let (mut w, mut h) = (u32::from(client.0), u32::from(client.1));
-    if bounds.max_w > 0
-        && bounds.max_h > 0
-        && (w > u32::from(bounds.max_w) || h > u32::from(bounds.max_h))
-    {
+    if bounds.max_w > 0 && bounds.max_h > 0 && (w > u32::from(bounds.max_w) || h > u32::from(bounds.max_h)) {
         // Fit inside the road's maximum, keeping the aspect ratio.
-        let k =
-            (f64::from(bounds.max_w) / f64::from(w)).min(f64::from(bounds.max_h) / f64::from(h));
+        let k = (f64::from(bounds.max_w) / f64::from(w)).min(f64::from(bounds.max_h) / f64::from(h));
         w = (f64::from(w) * k) as u32;
         h = (f64::from(h) * k) as u32;
     }
@@ -468,8 +451,7 @@ mod tests {
     #[test]
     fn fixed_window_three_is_ack_bound() {
         let t0 = Instant::now();
-        let mut f = Flow::new(Road::Direct, Bounds::default_for(Road::Direct), t0)
-            .with_fixed(Some(3), true);
+        let mut f = Flow::new(Road::Direct, Bounds::default_for(Road::Direct), t0).with_fixed(Some(3), true);
         let fps = simulate(&mut f, t0, 265, 15_000, 10);
         assert!(fps < 12.0, "fps {fps}");
     }

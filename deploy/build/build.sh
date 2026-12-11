@@ -38,15 +38,14 @@ nice -n 10 docker build -t "$IMG" --build-arg RUST_TOOLCHAIN="$toolchain" \
   --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" \
   -f "$SRC/deploy/build/Dockerfile.ubuntu2204" "$SRC/deploy/build" >&2
 
-echo "build: waiting for the bench lock (shared)" >&2
-exec 9>/var/lock/ra-bench.lock 2>/dev/null || exec 9>"$WORK/bench.lock"
-flock -s 9
-nice -n 10 docker run --rm --cpus 4 \
+echo "build: waiting for the bench lock (shared; ra-lock s behind any waiting measurement)" >&2
+LOCK=(flock -s /var/lock/ra-bench.lock)
+command -v ra-lock >/dev/null && LOCK=(ra-lock s)
+"${LOCK[@]}" nice -n 10 docker run --rm --cpus 4 \
   -e CARGO_BUILD_JOBS=4 -e POD_DESK_GIT_COMMIT="$COMMIT" -e CARGO_TARGET_DIR=/target \
   -v "$SRC":/src:ro -v "$TARGET":/target -v "$CACHE/registry":/home/build/.cargo/registry \
   -v "$CACHE/git":/home/build/.cargo/git \
   "$IMG" cargo build --release --locked -p pod-desk
-flock -u 9
 
 BIN=$TARGET/release/pod-desk
 "$BIN" version --json

@@ -232,10 +232,10 @@ cmd_node_down() {
   return 0
 }
 
-# lock_bench: hold /var/lock/ra-bench.lock exclusively on the bed until release_bench (a measurement holds it
+# lock_bench: hold the bed's bench lock exclusively (`ra-lock x`: the gate, writer preference) until release_bench (a measurement holds it
 # for its whole run, node-up included, so no build or other bench runs under it; spec §13.6).
 lock_bench() {
-  coproc LOCKER { "${SSH[@]}" "$BED" "flock -x /var/lock/ra-bench.lock sh -c 'echo LOCKED; cat >/dev/null'"; }
+  coproc LOCKER { "${SSH[@]}" "$BED" "if command -v ra-lock >/dev/null; then exec ra-lock x sh -c 'echo LOCKED; cat >/dev/null'; else exec flock -x /var/lock/ra-bench.lock sh -c 'echo LOCKED; cat >/dev/null'; fi"; }
   echo "waiting for the bed's bench lock (exclusive)" >&2
   local line; IFS= read -r line <&"${LOCKER[0]}" || true
   [ "$line" = LOCKED ] || die "could not take the bench lock"

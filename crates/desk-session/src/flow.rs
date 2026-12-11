@@ -286,6 +286,7 @@ impl Flow {
         self.inflight.len()
     }
 
+    #[cfg(test)]
     pub fn inflight_bytes(&self) -> usize {
         self.inflight_bytes
     }

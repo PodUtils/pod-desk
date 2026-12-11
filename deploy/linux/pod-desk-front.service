@@ -1,0 +1,29 @@
+# pod-desk front: the `tailscale serve` socket, identity, origin checks, tickets, the terminal, /rdp routing,
+# the relay lane (spec §3.1, §3.5). Runs as root: tailscaled reaches /run/pod-desk/front.sock as root, and
+# nothing else on the machine runs as root's peer here.
+[Unit]
+Description=pod-desk front (serve socket, identity, tickets, terminal)
+After=network-online.target tailscaled.service
+Wants=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+ExecStart=/opt/pod-desk/current/bin/pod-desk front --config /etc/pod-desk/front.toml
+# /run/pod-desk: 0700 root, the socket 0600 (spec §3.5). Kept over a restart so serve's target path exists.
+RuntimeDirectory=pod-desk
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=pod-desk
+StateDirectoryMode=0700
+UMask=0077
+Environment=POD_DESK_LOG=info
+Restart=always
+RestartSec=1
+# The terminal's tmux clients die with the front; the tmux server lives in agent's user manager
+# (pod-desk-tmux.service), so the tabs survive a restart (T3).
+KillMode=control-group
+NoNewPrivileges=no
+ProtectHome=no
+
+[Install]
+WantedBy=multi-user.target

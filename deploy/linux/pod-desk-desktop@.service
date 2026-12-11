@@ -1,0 +1,18 @@
+# The headless desktop of user %i: Xtigervnc (no VNC port) + XFCE + PulseAudio. It outlives every
+# connection and every restart of the front and the session (spec §3.1). Display: /etc/pod-desk/desktop-%i.env
+# (POD_DESK_DISPLAY, default :51; POD_DESK_GEOMETRY, default 1920x1080).
+[Unit]
+Description=pod-desk desktop of %i (Xtigervnc + XFCE + PulseAudio)
+After=systemd-user-sessions.service user@.service
+
+[Service]
+User=%i
+PAMName=login
+EnvironmentFile=-/etc/pod-desk/desktop-%i.env
+ExecStart=/opt/pod-desk/current/share/pod-desk/deploy/linux/desktop.sh
+KillMode=control-group
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+# /etc/pod-desk/front.toml (spec §3.4). Written by the installer (host.sh `desk`, eph-desk image) per machine.
+machine      = "NAME"                                   # this node's short name (checked against LocalAPI)
+origin       = "https://NAME.TAILNET.ts.net"            # the one origin accepted; with serve_https_port != 443: ":PORT"
+session_user = "agent"
+cap_name     = "ajam.dev/cap/console"
+serve_https_port = 443
+# socket   = "/run/pod-desk/front.sock"                 # serve's target: unix:/run/pod-desk/front.sock
+# web_dir  = "/opt/pod-desk/current/share/pod-desk/web"
+# state_dir = "/var/lib/pod-desk"
+# relay_lane = { listen_port = 8460, from = ["tag:controller"], ticket_keys = "/etc/pod-desk/ticket-keys.json" }  # phase 2
+bounds       = { cap_direct_kbps = 30000, cap_private_derp_kbps = 20000, cap_derp_kbps = 6000, cap_relay_kbps = 10000, min_kbps = 500 }
+encoder      = "openh264"
+x264_sonames = ["libx264.so.164", "libx264.so.163", "libx264.so"]
+idle_close_min = 0
+# private_derp_regions = ["CODE"]                       # the region code of region 901 (§10.2), once it exists

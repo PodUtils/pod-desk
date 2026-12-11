@@ -98,7 +98,7 @@ fn default_socket() -> PathBuf {
     "/run/pod-desk/front.sock".into()
 }
 fn default_web_dir() -> PathBuf {
-    "/usr/share/pod-desk/web".into()
+    "/opt/pod-desk/current/share/pod-desk/web".into()
 }
 fn default_state_dir() -> PathBuf {
     "/var/lib/pod-desk".into()

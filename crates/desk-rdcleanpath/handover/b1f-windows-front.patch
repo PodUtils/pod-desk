@@ -1,0 +1,289 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 28aecb9..1d6a4e6 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -746,6 +746,8 @@ dependencies = [
+  "tower",
+  "tower-http",
+  "tracing",
++ "tracing-subscriber",
++ "windows-service",
+  "windows-sys 0.61.2",
+  "zeroize",
+ ]
+@@ -4125,6 +4127,17 @@ dependencies = [
+  "windows-link 0.101.0",
+ ]
+ 
++[[package]]
++name = "windows-service"
++version = "0.8.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "857224b3b211c6f3616921f081ee54721ee3ad2ace2fac6a6337e032f7b4dcf2"
++dependencies = [
++ "bitflags 2.13.2",
++ "widestring",
++ "windows-sys 0.61.2",
++]
++
+ [[package]]
+ name = "windows-strings"
+ version = "0.5.1"
+diff --git a/crates/desk-front/Cargo.toml b/crates/desk-front/Cargo.toml
+index 87a6887..374e81d 100644
+--- a/crates/desk-front/Cargo.toml
++++ b/crates/desk-front/Cargo.toml
+@@ -40,6 +40,8 @@ http-body-util = "0.1"
+ 
+ [target.'cfg(windows)'.dependencies]
+ desk-rdcleanpath.workspace = true
++windows-service = "0.8"
++tracing-subscriber.workspace = true
+ futures-util = { workspace = true, features = ["sink"] }
+ rustls.workspace = true
+ zeroize = "1"
+@@ -48,8 +50,14 @@ windows-sys = { version = "0.61", features = [
+     "Win32_Foundation",
+     "Win32_Security",
+     "Win32_Security_Authentication_Identity",
++    "Win32_Security_Authorization",
+     "Win32_NetworkManagement_NetManagement",
++    "Win32_NetworkManagement_IpHelper",
++    "Win32_Networking_WinSock",
++    "Win32_System_Registry",
+     "Win32_System_SystemInformation",
++    "Win32_System_Threading",
++    "Win32_UI_Shell",
+ ] }
+ 
+ [target.'cfg(windows)'.dev-dependencies]
+diff --git a/crates/desk-front/src/config.rs b/crates/desk-front/src/config.rs
+index ef0ff55..16a981a 100644
+--- a/crates/desk-front/src/config.rs
++++ b/crates/desk-front/src/config.rs
+@@ -52,6 +52,11 @@ pub struct FrontConfig {
+     /// The session sockets' directory (`session-USER.sock`).
+     #[serde(default = "default_run_dir")]
+     pub run_dir: PathBuf,
++    /// Windows: the loopback address that `tailscale serve` proxies to (`127.0.0.1:PORT`). V1b(c) failed:
++    /// serve has no AF_UNIX target on Windows, so the front accepts only `tailscaled.exe` as the peer
++    /// process (spec §3.5). Unused on Linux (the serve road is `socket`).
++    #[serde(default)]
++    pub loopback: Option<std::net::SocketAddr>,
+ }
+ 
+ #[derive(Debug, Clone, Deserialize)]
+diff --git a/crates/desk-front/src/lib.rs b/crates/desk-front/src/lib.rs
+index c031cc8..38139e9 100644
+--- a/crates/desk-front/src/lib.rs
++++ b/crates/desk-front/src/lib.rs
+@@ -54,9 +54,9 @@ async fn serve(app: Arc<server::App<desk_localapi::LocalApi>>) -> anyhow::Result
+     Ok(())
+ }
+ 
+-#[cfg(not(unix))]
+-async fn serve(_app: Arc<server::App<desk_localapi::LocalApi>>) -> anyhow::Result<()> {
+-    anyhow::bail!("the Windows front is M7 (B1w): serve socket wiring not built yet")
++#[cfg(windows)]
++async fn serve(app: Arc<server::App<desk_localapi::LocalApi>>) -> anyhow::Result<()> {
++    front_windows::serve(app).await
+ }
+ 
+ // Windows parts (B1w, M7): one-time password for `agent` (LSA pending/current, user-change rotation), the /rdp
+@@ -64,10 +64,18 @@ async fn serve(_app: Arc<server::App<desk_localapi::LocalApi>>) -> anyhow::Resul
+ #[cfg(windows)]
+ mod account_windows;
+ #[cfg(windows)]
++pub mod agentrun_windows;
++#[cfg(windows)]
++pub mod front_windows;
++#[cfg(windows)]
+ mod lsa_windows;
+ #[cfg(windows)]
+ mod m7live_windows;
+ #[cfg(windows)]
+ pub mod otp_windows;
+ #[cfg(windows)]
++mod peer_windows;
++#[cfg(windows)]
+ pub mod rdp_windows;
++#[cfg(windows)]
++pub mod service_windows;
+diff --git a/crates/desk-front/src/server.rs b/crates/desk-front/src/server.rs
+index 8122512..bf80666 100644
+--- a/crates/desk-front/src/server.rs
++++ b/crates/desk-front/src/server.rs
+@@ -161,6 +161,12 @@ async fn ticket<W: WhoisSource>(
+         });
+     }
+     let key = c.registry_key();
++    // Windows: a desk ticket carries agent's one-time password (spec §3.4), fetched before the ticket exists.
++    #[cfg(windows)]
++    let creds = match req.kind {
++        Kind::Desk => Some(crate::front_windows::desk_credentials().await?),
++        Kind::Term => None,
++    };
+     let Some((t, exp)) = app.tickets.issue(&key, req.kind, req.tab.clone()) else {
+         return Err(Refusal {
+             status: StatusCode::TOO_MANY_REQUESTS,
+@@ -169,6 +175,13 @@ async fn ticket<W: WhoisSource>(
+     };
+     app.counters.tickets_issued.fetch_add(1, Relaxed);
+     tracing::info!(login = %c.login, node = %c.node, kind = ?req.kind, tab = ?req.tab, "ticket issued");
++    #[cfg(windows)]
++    if let Some((user, password)) = creds {
++        return Ok(Json(
++            serde_json::json!({ "ticket": t, "expires": exp, "user": user, "password": password.as_str() }),
++        )
++        .into_response());
++    }
+     Ok(Json(serde_json::json!({ "ticket": t, "expires": exp })).into_response())
+ }
+ 
+@@ -230,7 +243,11 @@ async fn stats<W: WhoisSource>(State(app): State<Arc<App<W>>>, headers: HeaderMa
+ fn rdp_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
+     get(crate::rdp::handler::<W>)
+ }
+-#[cfg(not(target_os = "linux"))]
++#[cfg(windows)]
++fn rdp_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
++    get(crate::front_windows::rdp_handler::<W>)
++}
++#[cfg(not(any(target_os = "linux", windows)))]
+ fn rdp_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
+     get(not_yet)
+ }
+@@ -239,12 +256,16 @@ fn rdp_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<
+ fn term_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
+     get(crate::term::handler::<W>)
+ }
+-#[cfg(not(target_os = "linux"))]
++#[cfg(windows)]
++fn term_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
++    get(crate::front_windows::term_handler::<W>)
++}
++#[cfg(not(any(target_os = "linux", windows)))]
+ fn term_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
+     get(not_yet)
+ }
+ 
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", windows)))]
+ async fn not_yet() -> Response {
+     (StatusCode::NOT_IMPLEMENTED, "not built yet (M2)").into_response()
+ }
+diff --git a/crates/desk-term/src/lib.rs b/crates/desk-term/src/lib.rs
+index e88c455..21cd83f 100644
+--- a/crates/desk-term/src/lib.rs
++++ b/crates/desk-term/src/lib.rs
+@@ -216,4 +216,6 @@ pub mod tmux {
+ 
+ // ConPTY as agent (B1w, M7).
+ #[cfg(windows)]
++pub mod asuser_windows;
++#[cfg(windows)]
+ pub mod conpty_windows;
+diff --git a/crates/pod-desk/src/main.rs b/crates/pod-desk/src/main.rs
+index 3ffb1f3..bfb7a9b 100644
+--- a/crates/pod-desk/src/main.rs
++++ b/crates/pod-desk/src/main.rs
+@@ -13,6 +13,9 @@ use std::process::ExitCode;
+ 
+ const USAGE: &str = "usage: pod-desk <front|session|relay|mcp|check|version> [args]
+   front   [--config /etc/pod-desk/front.toml]
++  front   --service [--config PATH]   (Windows: under the SCM, service pod-desk-front; log front.log beside the config)
++  front   --init-agent-password [--user agent] [--force]   (Windows: install-front.ps1)
++  agent-run [--elevated] --command CMDLINE   (Windows, administrators: a command as agent, through the front)
+   session [prototype args: --display :51 --socket PATH --web DIR --cert F --key F ...]
+   version [--json]";
+ 
+@@ -68,6 +71,15 @@ fn run(cmd: &str, rest: Vec<String>) -> anyhow::Result<ExitCode> {
+             }
+             Ok(ExitCode::SUCCESS)
+         }
++        "front" if rest.iter().any(|a| a == "--init-agent-password") => init_agent(&rest),
++        #[cfg(windows)]
++        "front" if rest.iter().any(|a| a == "--service") => {
++            let args: Vec<String> = rest.into_iter().filter(|a| a != "--service").collect();
++            let path = config_path(&args)?;
++            let log = path.with_file_name("front.log");
++            desk_front::service_windows::run(path, log)?;
++            Ok(ExitCode::SUCCESS)
++        }
+         "front" => {
+             let path = config_path(&rest)?;
+             let cfg = desk_front::config::FrontConfig::load(&path)?;
+@@ -80,6 +92,7 @@ fn run(cmd: &str, rest: Vec<String>) -> anyhow::Result<ExitCode> {
+             Ok(ExitCode::SUCCESS)
+         }
+         "session" => session(rest),
++        "agent-run" => agent_run(&rest),
+         "relay" | "mcp" | "check" => anyhow::bail!("{cmd}: not built yet"),
+         "-h" | "--help" | "help" => {
+             println!("{USAGE}");
+@@ -109,6 +122,65 @@ fn config_path(args: &[String]) -> anyhow::Result<std::path::PathBuf> {
+     Ok(path)
+ }
+ 
++/// `front --init-agent-password [--user U] [--force]`: the one administrator reset of the session user's
++/// password, only on a new install (no front secret logs it on) or with `--force`; then its no-lock policy.
++#[cfg(windows)]
++fn init_agent(args: &[String]) -> anyhow::Result<ExitCode> {
++    let (mut user, mut force) = ("agent".to_string(), false);
++    let mut it = args.iter();
++    while let Some(a) = it.next() {
++        match a.as_str() {
++            "--init-agent-password" => {}
++            "--force" => force = true,
++            "--user" => user = it.next().ok_or_else(|| anyhow::anyhow!("--user needs a name"))?.clone(),
++            other => anyhow::bail!("unknown argument {other}"),
++        }
++    }
++    let reset = desk_front::rdp_windows::init_agent(&user, force)?;
++    println!(
++        "{user}'s password: {}",
++        if reset { "set (new install)" } else { "kept" }
++    );
++    Ok(ExitCode::SUCCESS)
++}
++
++/// `agent-run [--elevated] --command CMDLINE`: CMDLINE as the session user, run by the front (which holds its
++/// password) through its administrators-only pipe; exits with CMDLINE's exit code.
++#[cfg(windows)]
++fn agent_run(args: &[String]) -> anyhow::Result<ExitCode> {
++    let (mut elevated, mut command) = (false, None);
++    let mut it = args.iter();
++    while let Some(a) = it.next() {
++        match a.as_str() {
++            "--elevated" => elevated = true,
++            "--command" => {
++                command = Some(
++                    it.next()
++                        .ok_or_else(|| anyhow::anyhow!("--command needs a line"))?
++                        .clone(),
++                )
++            }
++            other => anyhow::bail!("unknown argument {other}"),
++        }
++    }
++    let command = command.ok_or_else(|| anyhow::anyhow!("--command CMDLINE is required"))?;
++    let code = tokio::runtime::Builder::new_current_thread()
++        .enable_all()
++        .build()?
++        .block_on(desk_front::agentrun_windows::run(&command, elevated))?;
++    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
++}
++
++#[cfg(not(windows))]
++fn agent_run(_args: &[String]) -> anyhow::Result<ExitCode> {
++    anyhow::bail!("agent-run: Windows only")
++}
++
++#[cfg(not(windows))]
++fn init_agent(_args: &[String]) -> anyhow::Result<ExitCode> {
++    anyhow::bail!("--init-agent-password: Windows only")
++}
++
+ #[cfg(target_os = "linux")]
+ fn session(rest: Vec<String>) -> anyhow::Result<ExitCode> {
+     let cfg = desk_session::Config::from_args(rest)?;

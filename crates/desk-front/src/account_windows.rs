@@ -134,3 +134,82 @@ impl Account for LocalAccount {
         Ok(())
     }
 }
+
+/// No secure screen saver for `user` (spec §3.1: a lock screen would ask for a password nobody saw). Written
+/// into `user`'s own hive (its policy key), not the Default profile, so accounts made later keep their lock
+/// (review 1 #15). The profile is loaded (made, on a first run) through an interactive logon with the
+/// front's password; nothing runs in it.
+#[allow(unsafe_code)]
+pub fn no_screen_lock(user: &str, password: &str) -> io::Result<()> {
+    use windows_sys::Win32::Security::LOGON32_LOGON_INTERACTIVE;
+    use windows_sys::Win32::System::Registry::{
+        HKEY, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegSetValueExW,
+    };
+    use windows_sys::Win32::UI::Shell::{LoadUserProfileW, PROFILEINFOW, UnloadUserProfile};
+
+    let (u, dot) = (wide(user), wide("."));
+    let pw = secret_wide(password);
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: NUL-terminated buffers that outlive the call; the token is closed below.
+    let ok = unsafe {
+        LogonUserW(
+            u.as_ptr(),
+            dot.as_ptr(),
+            pw.as_ptr(),
+            LOGON32_LOGON_INTERACTIVE,
+            LOGON32_PROVIDER_DEFAULT,
+            &mut token,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut name = wide(user);
+    // SAFETY: zeroed is a valid PROFILEINFOW; size and user name set below.
+    let mut pi: PROFILEINFOW = unsafe { std::mem::zeroed() };
+    pi.dwSize = std::mem::size_of::<PROFILEINFOW>() as u32;
+    pi.lpUserName = name.as_mut_ptr();
+    // SAFETY: `pi` is initialised; `name` outlives the call.
+    let result = if unsafe { LoadUserProfileW(token, &mut pi) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        let sub = wide(r"Software\Policies\Microsoft\Windows\Control Panel\Desktop");
+        let mut key: HKEY = ptr::null_mut();
+        // SAFETY: hProfile is the HKEY of the loaded hive; `sub` outlives the call; `key` is closed below.
+        let rc = unsafe {
+            RegCreateKeyExW(
+                pi.hProfile as HKEY,
+                sub.as_ptr(),
+                0,
+                ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                ptr::null(),
+                &mut key,
+                ptr::null_mut(),
+            )
+        };
+        let r = if rc != 0 {
+            Err(io::Error::from_raw_os_error(rc as i32))
+        } else {
+            let mut r = Ok(());
+            for name in ["ScreenSaveActive", "ScreenSaverIsSecure"] {
+                let (n, v) = (wide(name), wide("0"));
+                // SAFETY: `key` is open; the data is `v` with its NUL, in bytes.
+                let rc = unsafe { RegSetValueExW(key, n.as_ptr(), 0, REG_SZ, v.as_ptr().cast(), (v.len() * 2) as u32) };
+                if rc != 0 {
+                    r = Err(io::Error::from_raw_os_error(rc as i32));
+                }
+            }
+            // SAFETY: the key opened above, closed once.
+            unsafe { RegCloseKey(key) };
+            r
+        };
+        // SAFETY: the profile loaded above for this token, unloaded once.
+        unsafe { UnloadUserProfile(token, pi.hProfile) };
+        r
+    };
+    // SAFETY: the token that LogonUserW gave, closed once.
+    unsafe { CloseHandle(token) };
+    result
+}

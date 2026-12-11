@@ -250,10 +250,21 @@ impl<A: Account, S: Secrets> Otp<A, S> {
         let new = (self.gen_password)()?;
         self.secrets.put(Slot::Pending, Some(&new))?;
         if let Err(e) = self.account.change(&st.current, &new) {
-            // The change did not happen: `current` stands. Clearing `pending`
-            // is best effort; a stale `pending` is cleared at the next start.
-            let _ = self.secrets.put(Slot::Pending, None);
-            return Err(OtpError::Io(e));
+            // An error can come after the SAM committed the change (an RPC
+            // failure on the way back): ask the account which password logs
+            // on before `pending`, the only copy of the new one, goes.
+            match self.account.verify(&st.current) {
+                Ok(true) => {
+                    // The change did not happen: `current` stands.
+                    let _ = self.secrets.put(Slot::Pending, None);
+                    return Err(OtpError::Io(e));
+                }
+                _ if self.account.verify(&new).unwrap_or(false) => {
+                    tracing::warn!(error = %e, "NetUserChangePassword failed after the change: keeping the new password");
+                }
+                // Neither logs on now: keep `pending`; the next start tries both.
+                _ => return Err(OtpError::Io(e)),
+            }
         }
         st.current = new;
         st.wanted = false;
@@ -306,6 +317,10 @@ mod tests {
         changes: AtomicUsize,
         resets: AtomicUsize,
         bad_logons: AtomicUsize,
+        /// The change commits, then reports an error (an RPC failure after the SAM wrote).
+        commit_then_fail: std::sync::atomic::AtomicBool,
+        /// The change is refused (a policy) and nothing changes.
+        refuse: std::sync::atomic::AtomicBool,
     }
 
     impl Account for &FakeAccount {
@@ -318,11 +333,17 @@ mod tests {
         }
         fn change(&self, old: &str, new: &str) -> io::Result<()> {
             let mut p = self.password.lock().unwrap();
+            if self.refuse.load(SeqCst) {
+                return Err(io::Error::other("refused by a policy"));
+            }
             if *p != old {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "wrong old password"));
             }
             *p = new.to_owned();
             self.changes.fetch_add(1, SeqCst);
+            if self.commit_then_fail.load(SeqCst) {
+                return Err(io::Error::other("RPC failed after the commit"));
+            }
             Ok(())
         }
         fn reset(&self, new: &str) -> io::Result<()> {
@@ -463,7 +484,8 @@ mod tests {
         let otp = Otp::recover(&a, &s, gen_pw).unwrap();
         *a.password.lock().unwrap() = "changed-outside".into();
         assert!(matches!(otp.issue(Instant::now()), Err(OtpError::Io(_))));
-        assert!(s.map.lock().unwrap().get("pending").is_none());
+        // Neither password logs on: `pending` stays for the next start.
+        assert!(s.map.lock().unwrap().get("pending").is_some());
         drop(otp);
         assert!(matches!(Otp::recover(&a, &s, gen_pw), Err(OtpError::Lost)));
     }
@@ -486,5 +508,33 @@ mod tests {
             assert!(p.bytes().any(|c| c.is_ascii_digit()) && p.bytes().any(|c| c.is_ascii_uppercase()));
             assert!(seen.insert(p.to_string()));
         }
+    }
+
+    #[test]
+    fn an_error_after_the_commit_keeps_the_new_password() {
+        let (a, s) = installed();
+        let otp = Otp::recover(&a, &s, gen_pw).unwrap();
+        a.commit_then_fail.store(true, SeqCst);
+        let p = otp.issue(Instant::now()).expect("the change happened");
+        assert_eq!(*p.password, *a.password.lock().unwrap());
+        assert!(s.map.lock().unwrap().get("pending").is_none());
+        a.commit_then_fail.store(false, SeqCst);
+        drop(otp);
+        let otp = Otp::recover(&a, &s, gen_pw).expect("recover");
+        otp.with_current(|c| assert_eq!(c, *a.password.lock().unwrap()));
+        assert_eq!(a.resets.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn a_refused_change_clears_pending_and_keeps_current() {
+        let (a, s) = installed();
+        let otp = Otp::recover(&a, &s, gen_pw).unwrap();
+        let before = a.password.lock().unwrap().clone();
+        a.refuse.store(true, SeqCst);
+        assert!(matches!(otp.issue(Instant::now()), Err(OtpError::Io(_))));
+        assert!(s.map.lock().unwrap().get("pending").is_none());
+        otp.with_current(|c| assert_eq!(c, before));
+        a.refuse.store(false, SeqCst);
+        assert!(otp.issue(Instant::now()).is_ok());
     }
 }

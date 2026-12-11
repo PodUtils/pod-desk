@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>T8 attacker</title>
+<body>
+<form id="f" method="POST" target="sink" enctype="text/plain"><input name='{"kind":"term","x":"' value='"}'></form>
+<iframe name="sink" id="sink"></iframe>
+<iframe id="framed"></iframe>
+<script>
+// T8 (spec §4.6): a page on another origin of the same site tries every way into the console.
+const front = new URLSearchParams(location.search).get('front');
+window.results = {};
+const r = (k, v) => { window.results[k] = v; };
+(async () => {
+  try { const x = await fetch(front + '/api/ticket', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: '{"kind":"term"}' }); r('fetch_json', x.status); } catch (e) { r('fetch_json', 'blocked: ' + e.message); }
+  try { const x = await fetch(front + '/api/ticket', { method: 'POST', mode: 'no-cors', credentials: 'include', headers: { 'Content-Type': 'text/plain' }, body: '{"kind":"term"}' }); r('fetch_text_plain_nocors', x.type); } catch (e) { r('fetch_text_plain_nocors', 'blocked: ' + e.message); }
+  try { const x = await fetch(front + '/api/whoami', { credentials: 'include' }); r('fetch_whoami', x.status); } catch (e) { r('fetch_whoami', 'blocked: ' + e.message); }
+  for (const p of ['/term', '/rdp']) {
+    await new Promise((res) => {
+      const ws = new WebSocket(front.replace('https:', 'wss:') + p);
+      ws.onopen = () => { r('ws' + p, 'OPEN'); ws.close(); res(); };
+      ws.onerror = () => { r('ws' + p, 'refused'); res(); };
+      setTimeout(() => { r('ws' + p, r['ws' + p] ?? 'timeout'); res(); }, 8000);
+    });
+  }
+  const f = document.getElementById('f'); f.action = front + '/api/ticket'; f.submit(); r('form_text_plain', 'submitted');
+  document.getElementById('framed').src = front + '/';
+  r('done', true);
+})();
+</script>

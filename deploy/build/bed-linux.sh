@@ -20,7 +20,8 @@
 #   bed-linux.sh node-down NAME   logout (an ephemeral node is deleted at once), stop it, delete through the API
 #   bed-linux.sh sweep [--tailnet N]  deletes leftover nodes named ra-bench-* (also done by node-up)
 #   bed-linux.sh run [--lock] [--tailnet N] [--profile P] -- CMD...
-#                                 --lock: hold the bed's bench lock (exclusive) for the whole run (RA_LOCK_HELD=1)
+#                                 --lock: hold the bed's bench lock (exclusive) for the whole run (RA_LOCK_HELD=1);
+#                                 the holder dies after 30 min and CMD after RA_RUN_TIMEOUT s (1500) whatever happens
 #                                 node-up, netem P, CMD on the bed (env RA_NODE, RA_SOCKS, RA_HTTP_PROXY,
 #                                 RA_NETNS=rabench), then netem off and node-down (EXIT trap)
 #   bed-linux.sh status
@@ -235,7 +236,7 @@ cmd_node_down() {
 # lock_bench: hold the bed's bench lock exclusively (`ra-lock x`: the gate, writer preference) until release_bench (a measurement holds it
 # for its whole run, node-up included, so no build or other bench runs under it; spec §13.6).
 lock_bench() {
-  coproc LOCKER { "${SSH[@]}" "$BED" "if command -v ra-lock >/dev/null; then exec ra-lock x sh -c 'echo LOCKED; cat >/dev/null'; else exec flock -x /var/lock/ra-bench.lock sh -c 'echo LOCKED; cat >/dev/null'; fi"; }
+  coproc LOCKER { "${SSH[@]}" "$BED" "if command -v ra-lock >/dev/null; then exec ra-lock x timeout 1800 sh -c 'echo LOCKED; cat >/dev/null'; else exec flock -x /var/lock/ra-bench.lock timeout 1800 sh -c 'echo LOCKED; cat >/dev/null'; fi"; }
   echo "waiting for the bed's bench lock (exclusive)" >&2
   local line; IFS= read -r line <&"${LOCKER[0]}" || true
   [ "$line" = LOCKED ] || die "could not take the bench lock"
@@ -271,7 +272,7 @@ cmd_run() {
   cmd_netem "$profile" >&2
   echo "test node $name $ip (tailnet $tn), profile $profile" >&2
   local q; printf -v q '%q ' "$@"
-  on_in "export RA_LOCK_HELD=$lock RA_NODE=$name RA_NODE_IP=$ip RA_NETNS=$NS RA_SOCKS=socks5://127.0.0.1:1055 RA_HTTP_PROXY=http://127.0.0.1:1056 RA_TS_SOCKET=/run/ra-bench/$name/tailscaled.sock; $q"
+  on_in "export RA_LOCK_HELD=$lock RA_NODE=$name RA_NODE_IP=$ip RA_NETNS=$NS RA_SOCKS=socks5://127.0.0.1:1055 RA_HTTP_PROXY=http://127.0.0.1:1056 RA_TS_SOCKET=/run/ra-bench/$name/tailscaled.sock; timeout ${RA_RUN_TIMEOUT:-1500} $q"
 }
 
 cmd_status() {

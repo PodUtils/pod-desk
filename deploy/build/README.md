@@ -16,6 +16,8 @@ ssh ubuntu@BED 'bash -s' < deploy/build/build.sh ...   # or run the copy in the 
 
 Then on the PC: `state/artifacts/pod-desk/VERSION/` gets the tarball, `SHA256SUMS` and the bundle.
 
-The Windows zip (`pod-desk.exe` by `cargo xwin`) is not wired yet: `cargo xwin` downloads the MSVC CRT and
-Windows SDK and needs their licence accepted (`XWIN_ACCEPT_LICENSE`); that acceptance is asked of the
-operator before it is added (M7 needs it, phase 2).
+The Windows zip: `WINDOWS=1 build.sh ...` cross-compiles `pod-desk.exe` with `cargo xwin` for
+`x86_64-pc-windows-msvc` in the same container. xwin downloads Microsoft's CRT and Windows SDK; **the operator
+accepted that licence on 2026-12-11** (relayed by the orchestrator), so build.sh sets `XWIN_ACCEPT_LICENSE=1`
+for that step only; the download is cached in `~/pod-desk-build/cargo-cache/xwin` on the bed.
+(`x86_64-pc-windows-gnu` with mingw-w64 also builds, checked on the PC 2026-12-11; MSVC is the target.)

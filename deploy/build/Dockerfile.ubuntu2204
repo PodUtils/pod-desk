@@ -8,7 +8,8 @@ FROM ${BASE}
 
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential pkg-config nasm ca-certificates curl git xz-utils file \
+      build-essential pkg-config nasm ca-certificates curl git xz-utils file zip \
+      clang lld llvm \
     && rm -rf /var/lib/apt/lists/*
 
 # rustup, pinned to the workspace toolchain (rust-toolchain.toml). The build user's uid/gid match the
@@ -22,5 +23,11 @@ ENV PATH=/home/build/.cargo/bin:$PATH CARGO_HOME=/home/build/.cargo RUSTUP_HOME=
 RUN curl -sSf https://sh.rustup.rs -o /tmp/rustup.sh \
     && sh /tmp/rustup.sh -y --profile minimal --default-toolchain ${RUST_TOOLCHAIN} -c rustfmt -c clippy \
     && rm /tmp/rustup.sh \
+    && rustup target add x86_64-pc-windows-msvc \
     && rustc --version
+# pod-desk.exe: cargo-xwin (x86_64-pc-windows-msvc). xwin downloads Microsoft's CRT and Windows SDK at the
+# first build; the operator accepted that licence on 2026-12-11 (XWIN_ACCEPT_LICENSE=1 is set by build.sh
+# for the Windows step only). The download is cached in the mounted xwin cache.
+ARG CARGO_XWIN_VERSION=0.24.2
+RUN cargo install --locked cargo-xwin --version ${CARGO_XWIN_VERSION} && rm -rf /home/build/.cargo/registry
 WORKDIR /src

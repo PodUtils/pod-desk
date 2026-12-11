@@ -1,0 +1,101 @@
+{
+  "about": "Relay-lane tickets (spec §3.4; pod-desk docs/relay-ticket.md) signed by eph-ssh/worker/src/desk.js signTicket with fixed TEST seeds (never used outside tests). Ed25519 seed = 32 bytes hex; pub = BASE64URL(32-byte public key). Times: verify with now = claims.iat (inside ±30 s) and the front's start before it.",
+  "keys": {
+    "keys": [
+      {
+        "kid": "test-a",
+        "alg": "ed25519",
+        "pub": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+      },
+      {
+        "kid": "test-b",
+        "alg": "ed25519",
+        "pub": "IVL40Zt5HSRFMkLhXy6rbLfP-ntqXtMAl5YOBpiB2xI"
+      }
+    ]
+  },
+  "seeds": {
+    "test-a": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "test-b": "4242424242424242424242424242424242424242424242424242424242424242"
+  },
+  "valid": [
+    {
+      "kid": "test-a",
+      "claims": {
+        "m": "shared-12111530-ab12",
+        "u": "agent",
+        "p": "alice@example.com",
+        "k": "desk",
+        "iat": 1765440000,
+        "exp": 1765440060,
+        "n": "01010101010101010101010101010101"
+      },
+      "ticket": "v1.test-a.eyJtIjoic2hhcmVkLTEyMTExNTMwLWFiMTIiLCJ1IjoiYWdlbnQiLCJwIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJrIjoiZGVzayIsImlhdCI6MTc2NTQ0MDAwMCwiZXhwIjoxNzY1NDQwMDYwLCJuIjoiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEifQ.o_DkgDYY-s_9Reg_GC5hoS7DQV4aUK9LvFhfiIvTN319c6-5tDaRozX72YXpMBxFt4MuNqQdrOX6pkF_mngvCg"
+    },
+    {
+      "kid": "test-b",
+      "claims": {
+        "m": "shared-12111530-ab12",
+        "u": "agent",
+        "p": "alice@example.com",
+        "k": "term",
+        "iat": 1765440001,
+        "exp": 1765440061,
+        "n": "02020202020202020202020202020202"
+      },
+      "ticket": "v1.test-b.eyJtIjoic2hhcmVkLTEyMTExNTMwLWFiMTIiLCJ1IjoiYWdlbnQiLCJwIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJrIjoidGVybSIsImlhdCI6MTc2NTQ0MDAwMSwiZXhwIjoxNzY1NDQwMDYxLCJuIjoiMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIifQ.OHzQ0ALp1oOct2Hl0DkwjS8LRaTL2l8IV5QVB7kwdKP7sXYDKPd_KthQC2dGmmvpHC9vDvYRkSJUk5GA0KFYBA"
+    },
+    {
+      "kid": "test-a",
+      "claims": {
+        "m": "keep-ab12cd",
+        "u": "agent",
+        "p": "bob+x@example.org",
+        "k": "tabs",
+        "iat": 1765440002,
+        "exp": 1765440062,
+        "n": "03030303030303030303030303030303"
+      },
+      "ticket": "v1.test-a.eyJtIjoia2VlcC1hYjEyY2QiLCJ1IjoiYWdlbnQiLCJwIjoiYm9iK3hAZXhhbXBsZS5vcmciLCJrIjoidGFicyIsImlhdCI6MTc2NTQ0MDAwMiwiZXhwIjoxNzY1NDQwMDYyLCJuIjoiMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMifQ.A1OvJhZ_R2tmYZgEseTm8lwaf2R0bzIOUeH0PTXczJw2NRP-bbHcNeGLUIhGbWVJUKAWITc_5mEKz_00-sdwBg"
+    },
+    {
+      "kid": "test-b",
+      "claims": {
+        "m": "shared-keep-ab12cd",
+        "u": "agent",
+        "p": "carol@example.net",
+        "k": "stats",
+        "iat": 1765440003,
+        "exp": 1765440063,
+        "n": "04040404040404040404040404040404"
+      },
+      "ticket": "v1.test-b.eyJtIjoic2hhcmVkLWtlZXAtYWIxMmNkIiwidSI6ImFnZW50IiwicCI6ImNhcm9sQGV4YW1wbGUubmV0IiwiayI6InN0YXRzIiwiaWF0IjoxNzY1NDQwMDAzLCJleHAiOjE3NjU0NDAwNjMsIm4iOiIwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNCJ9.d61tI4SP6DFLMMrbsi1YSpizzUWsYJgbB7Fh5YMv9wS1VhNHHorxTMbXaV1pzMHfrhnwXWokXWmup-hdsL7eAA"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "signature byte changed",
+      "ticket": "v1.test-a.eyJtIjoic2hhcmVkLTEyMTExNTMwLWFiMTIiLCJ1IjoiYWdlbnQiLCJwIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJrIjoiZGVzayIsImlhdCI6MTc2NTQ0MDAwMCwiZXhwIjoxNzY1NDQwMDYwLCJuIjoiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEifQ.o_DkgAYY-s_9Reg_GC5hoS7DQV4aUK9LvFhfiIvTN319c6-5tDaRozX72YXpMBxFt4MuNqQdrOX6pkF_mngvCg"
+    },
+    {
+      "why": "claims changed after signing (m)",
+      "ticket": "v1.test-a.eyJtIjoiZXBoLW90aGVyLTEiLCJ1IjoiYWdlbnQiLCJwIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJrIjoiZGVzayIsImlhdCI6MTc2NTQ0MDAwMCwiZXhwIjoxNzY1NDQwMDYwLCJuIjoiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEifQ.o_DkgDYY-s_9Reg_GC5hoS7DQV4aUK9LvFhfiIvTN319c6-5tDaRozX72YXpMBxFt4MuNqQdrOX6pkF_mngvCg"
+    },
+    {
+      "why": "unknown kid",
+      "ticket": "v1.test-z.eyJtIjoic2hhcmVkLTEyMTExNTMwLWFiMTIiLCJ1IjoiYWdlbnQiLCJwIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJrIjoiZGVzayIsImlhdCI6MTc2NTQ0MDAwMCwiZXhwIjoxNzY1NDQwMDYwLCJuIjoiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEifQ.o_DkgDYY-s_9Reg_GC5hoS7DQV4aUK9LvFhfiIvTN319c6-5tDaRozX72YXpMBxFt4MuNqQdrOX6pkF_mngvCg"
+    },
+    {
+      "why": "kid swapped to the other test key",
+      "ticket": "v1.test-b.eyJtIjoic2hhcmVkLTEyMTExNTMwLWFiMTIiLCJ1IjoiYWdlbnQiLCJwIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJrIjoiZGVzayIsImlhdCI6MTc2NTQ0MDAwMCwiZXhwIjoxNzY1NDQwMDYwLCJuIjoiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEifQ.o_DkgDYY-s_9Reg_GC5hoS7DQV4aUK9LvFhfiIvTN319c6-5tDaRozX72YXpMBxFt4MuNqQdrOX6pkF_mngvCg"
+    },
+    {
+      "why": "version v2",
+      "ticket": "v2.test-a.eyJtIjoic2hhcmVkLTEyMTExNTMwLWFiMTIiLCJ1IjoiYWdlbnQiLCJwIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJrIjoiZGVzayIsImlhdCI6MTc2NTQ0MDAwMCwiZXhwIjoxNzY1NDQwMDYwLCJuIjoiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEifQ.o_DkgDYY-s_9Reg_GC5hoS7DQV4aUK9LvFhfiIvTN319c6-5tDaRozX72YXpMBxFt4MuNqQdrOX6pkF_mngvCg"
+    },
+    {
+      "why": "padded base64url",
+      "ticket": "v1.test-a.eyJtIjoic2hhcmVkLTEyMTExNTMwLWFiMTIiLCJ1IjoiYWdlbnQiLCJwIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJrIjoiZGVzayIsImlhdCI6MTc2NTQ0MDAwMCwiZXhwIjoxNzY1NDQwMDYwLCJuIjoiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEifQ==.o_DkgDYY-s_9Reg_GC5hoS7DQV4aUK9LvFhfiIvTN319c6-5tDaRozX72YXpMBxFt4MuNqQdrOX6pkF_mngvCg"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 #!/bin/bash
+# (The prototype's bench, 2026-12-10, kept for its results; the session's bench is ra-bench.sh.)
 # run.sh TAG SIZE RTT_MS WORKLOAD [SECONDS] [RATE]  -- one measurement: headless Chrome in netns pdtest
 # (path pd-n [netns pdtest] <-> pd-h [netns pdsrv: socat, BBR, no slow start after idle, as host.sh sets] with netem delay RTT/2 each way, optional rate limit), workload on :51 as pdesk,
 # pidstat of the server, Xvnc and the workload.
@@ -33,14 +34,15 @@ start_wl() {
   esac
 }
 # the driver connects first (the X screen takes the client's size), then the workload starts
-cd ~/h264/driver
+cd ~/h264/driver || exit 1
+# shellcheck disable=SC2024  # the driver log is the bed user's
 sudo ip netns exec pdtest sudo -u ubuntu env HOME=/home/ubuntu PATH=/home/ubuntu/h264/node/bin:/usr/bin:/bin \
   node drive-pd.mjs --url "http://10.213.0.1:8461/?engine=${ENGINE:-upstream}&size=$SIZE" --seconds $SECS --settle 8 \
   --tag $TAG --out $OUT --shot 1 ${PROBES:+--probes $PROBES} > $OUT/d-$TAG.txt 2>&1 &
 DRV=$!
 sleep 4; start_wl
 sleep 6
-PIDS=$(pgrep -x pod-desk),$(pgrep -f "Xtigervnc :51" | head -1)$( [ $WL = video ] && echo ,$(pgrep -u pdesk -x ffplay | head -1))
+PIDS=$(pgrep -x pod-desk),$(pgrep -f "Xtigervnc :51" | head -1)$( [ $WL = video ] && echo ",$(pgrep -u pdesk -x ffplay | head -1)")
 pidstat -u -h -p $PIDS 1 $(( SECS - 2 )) > $OUT/p-$TAG.txt 2>&1 &
 wait $DRV
 sudo pkill -u pdesk -f ffplay 2>/dev/null; sudo pkill -u pdesk -x xdotool 2>/dev/null

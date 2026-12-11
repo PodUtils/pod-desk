@@ -1,7 +1,7 @@
 #!/bin/bash
 # func-m1.sh: the session's M1 functional checks on the Linux test bed, on a desktop of its own (agent, :61),
 # through a local test listener (no tailnet, no netem: these are behaviour checks, not numbers).
-#   ssh BED 'env BIN=... TAG=... bash -s' < bench/func-m1.sh
+#   ssh BED "env BIN=... TAG=... bash ~/b1s/func-m1.sh"   (a copy of this file on the bed)
 # Checks: (1) a key held when the browser dies is released at the disconnect, not at the next connect;
 # (2) five viewport changes 450 ms apart: the X screen ends at the last size, frames keep coming, no
 # pipeline failure; (3) an odd X size set from inside the desktop (xrandr) keeps the picture going;
@@ -19,8 +19,12 @@ say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
 mkdir -p "$OUT"
 mkdir -p "$HOME/b1s/driver"
 ln -sfn "$HOME/ra-b1f/driver/node_modules" "$HOME/b1s/driver/node_modules"
-exec 9>/var/lock/ra-bench.lock
-flock -x 9
+# The bench lock: `bed-linux.sh run --lock` holds it from the PC (RA_LOCK_HELD=1); otherwise this script
+# re-runs itself under `ra-lock x` (writer preference over builds) and holds it only for its own run.
+if [ "${RA_LOCK_HELD:-0}" != 1 ]; then
+  [ -f "$0" ] || { echo "run as a file (ra-lock re-exec), or under bed-linux.sh run --lock" >&2; exit 2; }
+  exec env RA_LOCK_HELD=1 ra-lock x bash "$0" "$@"
+fi
 STOP="systemctl stop ra-b1s-session ra-b1s-desktop; rm -rf $RUN"
 cleanup() {
   sudo sh -c "$STOP" >/dev/null 2>&1

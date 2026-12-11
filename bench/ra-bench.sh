@@ -32,11 +32,11 @@ X="sudo -u $U env DISPLAY=$DISP XDG_RUNTIME_DIR=/run/user/$UIDA HOME=/home/$U"
 say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
 mkdir -p "$OUT"
 
-# `bed-linux.sh run --lock` holds the lock from the PC (RA_LOCK_HELD=1), from before the test node starts.
+# The bench lock: `bed-linux.sh run --lock` holds it from the PC (RA_LOCK_HELD=1); otherwise this script
+# re-runs itself under `ra-lock x` (writer preference over builds) and holds it only for its own run.
 if [ "${RA_LOCK_HELD:-0}" != 1 ]; then
-  exec 9>/var/lock/ra-bench.lock
-  say "waiting for the bench lock"
-  flock -x 9
+  [ -f "$0" ] || { echo "run as a file (ra-lock re-exec), or under bed-linux.sh run --lock" >&2; exit 2; }
+  exec env RA_LOCK_HELD=1 ra-lock x bash "$0" "$@"
 fi
 say "start: $TAG, bin $BIN, rows [$ROWS], profiles [$PROFILES], quota $QUOTA, out $OUT"
 

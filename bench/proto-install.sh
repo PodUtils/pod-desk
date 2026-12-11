@@ -16,7 +16,7 @@ if [ ! -f $P/key.pem ]; then
 fi
 sudo loginctl enable-linger $U
 # PulseAudio is started by desktop.sh; the per-user socket-activated one would hold its socket.
-sudo -u $U XDG_RUNTIME_DIR=/run/user/$(id -u $U) systemctl --user mask pulseaudio.socket pulseaudio.service || true
+sudo -u $U XDG_RUNTIME_DIR="/run/user/$(id -u $U)" systemctl --user mask pulseaudio.socket pulseaudio.service || true
 sudo -u $U mkdir -p /home/$U/.config/xfce4/terminal
 printf '[Configuration]\nMiscCursorBlinks=FALSE\n' | sudo -u $U tee /home/$U/.config/xfce4/terminal/terminalrc >/dev/null
 UID_=$(id -u $U)

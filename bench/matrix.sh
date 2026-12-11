@@ -1,6 +1,6 @@
 #!/bin/bash
 # The measurement matrix; results in ~/pod-desk/results/matrix.txt
-cd ~/pod-desk/bench
+cd ~/pod-desk/bench || exit 1
 M=~/pod-desk/results/matrix.txt
 : > $M
 setargs() { echo "POD_DESK_ARGS=$1" | sudo tee /opt/pod-desk/args.env >/dev/null; sudo systemctl restart pod-desk; sleep 2; }

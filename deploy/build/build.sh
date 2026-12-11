@@ -8,7 +8,7 @@
 # - runs `cargo build --release --locked -p pod-desk` in it under nice -n 10, CARGO_BUILD_JOBS=4, waiting
 #   on the bed's bench lock (flock -s /var/lock/ra-bench.lock) so no measurement runs under the compile;
 # - packs pod-desk-VERSION-linux-amd64.tar.gz (bin/pod-desk, share/pod-desk/web/) and SHA256SUMS in OUT_DIR
-#   (default ~/pod-desk-build/out/VERSION), and prints the SHA-256 lines.
+#   (default ~/pod-desk-build/out/VERSION), and prints the SHA-256 lines. Layout: docs/install-desk.md §1.
 #
 # The Windows zip (cargo xwin) is not built here yet: see deploy/build/README.md.
 set -euo pipefail
@@ -58,9 +58,13 @@ echo "glibc symbols up to $max_glibc"
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 NAME=pod-desk-$VER-linux-amd64
-mkdir -p "$STAGE/$NAME/bin" "$STAGE/$NAME/share/pod-desk/web"
+mkdir -p "$STAGE/$NAME/bin" "$STAGE/$NAME/share/pod-desk/web" "$STAGE/$NAME/share/pod-desk/deploy/linux"
 install -m 0755 "$BIN" "$STAGE/$NAME/bin/pod-desk"
 cp -r "$SRC/web/page/." "$STAGE/$NAME/share/pod-desk/web/"
+# The web client bundle (B1c's web/build-web.sh output), when this commit has one.
+[ -d "$SRC/web/dist" ] && cp -r "$SRC/web/dist/." "$STAGE/$NAME/share/pod-desk/web/assets/"
+cp "$SRC"/deploy/linux/* "$STAGE/$NAME/share/pod-desk/deploy/linux/"
+chmod 0755 "$STAGE/$NAME/share/pod-desk/deploy/linux/desktop.sh"
 # reproducible tar: sorted, fixed owner and mtime (the commit's time)
 mtime=$(git -C "$SRC" log -1 --format=%ct)
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" -C "$STAGE" -cf - "$NAME" | gzip -n -9 > "$OUT/$NAME.tar.gz"

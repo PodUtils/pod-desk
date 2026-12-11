@@ -221,6 +221,7 @@ async fn whoami_and_tabs() {
     assert_eq!(v["login"], "op@example.com");
     assert_eq!(v["caps"]["desktop"], true);
     assert_eq!(v["machine"], "m1");
+    assert_eq!(v["audience"], "shared", "no audience in front.toml: the safe side");
     let tab = a.tabs.attach("tailnet:op@example.com", None, "term").unwrap();
     let (_, _, body) = send(&a, req("GET", "/api/tabs", &OP, "")).await;
     assert!(body.contains(&tab.id));

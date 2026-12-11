@@ -146,7 +146,9 @@ async function connectOnce() {
     stats.state = 'connected'; stats.connects++; stats.connectedAt = Date.now();
     setStatus('');
     ui.setVisibility(true);
-    try { ui.setEnableClipboard?.(true); ui.setEnableAutoClipboard?.(true); } catch { /* */ }
+    // Clipboard (spec §3.2, §3.5): text only. Local -> remote by itself only on the operator's own machines
+    // (audience private); on shared machines only through the Paste button. Unknown audience: no auto-sync.
+    try { ui.setEnableClipboard?.(true); ui.setEnableAutoClipboard?.(me.audience === 'private'); } catch { /* */ }
     const end = await session.run();
     return end.reason?.() ?? 'ended';
 }

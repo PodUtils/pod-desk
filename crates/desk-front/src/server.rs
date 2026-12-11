@@ -122,6 +122,7 @@ async fn whoami<W: WhoisSource>(State(app): State<Arc<App<W>>>, headers: HeaderM
         "road": road,
         "rtt_ms": null,
         "machine": app.cfg.machine,
+        "audience": app.cfg.audience,
         "os": std::env::consts::OS,
     }))
     .into_response())

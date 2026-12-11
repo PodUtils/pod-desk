@@ -46,7 +46,8 @@ x11-xserver-utils x11-utils xclip xdotool tmux (>= 3.2: -D and -N) libx264-163|l
    `systemctl --user -M agent@ daemon-reload && systemctl --user -M agent@ enable --now pod-desk-tmux.service`
    (the front also starts it on demand).
 4. **Config**: `/etc/pod-desk/` 0755 root. `/etc/pod-desk/front.toml` 0644 from `front.toml.example` with
-   `machine` = the node's short MagicDNS name and `origin = "https://NAME.TAILNET.ts.net"` (exact, lower case;
+   `machine` = the node's short MagicDNS name, `audience = "private"` (`"shared"` on shared-* machines: no
+   clipboard auto-sync; the default when absent) and `origin = "https://NAME.TAILNET.ts.net"` (exact, lower case;
    add `:PORT` only when serve's HTTPS port is not 443). `/etc/pod-desk/desktop-agent.env` (optional):
    `POD_DESK_DISPLAY=:51`, `POD_DESK_GEOMETRY=1920x1080`. `/etc/pod-desk/ticket-keys.json` (0644, B3's public
    key list) once the Access road exists (phase 2); `/etc/pod-desk/expected.pin` (§4) at create and update.

@@ -30,6 +30,11 @@ pub struct FrontConfig {
     /// The page and its assets.
     #[serde(default = "default_web_dir")]
     pub web_dir: PathBuf,
+    /// Who may reach this machine's console: `private` (the operator's machines) or `shared` (a shared-*
+    /// machine whose root is someone else). Default `shared`: the safe side when the installer did not say.
+    /// On `shared` the page never syncs the local clipboard to the remote by itself (spec §3.2).
+    #[serde(default = "default_audience")]
+    pub audience: String,
     /// The tab registry.
     #[serde(default = "default_state_dir")]
     pub state_dir: PathBuf,
@@ -103,6 +108,9 @@ fn default_web_dir() -> PathBuf {
 fn default_state_dir() -> PathBuf {
     "/var/lib/pod-desk".into()
 }
+fn default_audience() -> String {
+    "shared".into()
+}
 fn default_localapi() -> String {
     desk_localapi::DEFAULT_SOCKET.into()
 }
@@ -147,6 +155,7 @@ impl FrontConfig {
             "encoder: openh264 or x264"
         );
         anyhow::ensure!(!self.cap_name.is_empty(), "cap_name is empty");
+        anyhow::ensure!(self.audience == "private" || self.audience == "shared", "audience: private or shared");
         anyhow::ensure!(
             !self.session_user.is_empty() && self.session_user != "root",
             "session_user must name an unprivileged user"

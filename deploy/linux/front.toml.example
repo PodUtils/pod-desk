@@ -2,6 +2,7 @@
 machine      = "NAME"                                   # this node's short name (checked against LocalAPI)
 origin       = "https://NAME.TAILNET.ts.net"            # the one origin accepted; with serve_https_port != 443: ":PORT"
 session_user = "agent"
+audience     = "private"                                # "shared" on shared-* machines (no clipboard auto-sync)
 cap_name     = "ajam.dev/cap/console"
 serve_https_port = 443
 # socket   = "/run/pod-desk/front.sock"                 # serve's target: unix:/run/pod-desk/front.sock

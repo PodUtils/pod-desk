@@ -193,7 +193,17 @@ mod tests {
         assert_eq!((b.start_kbps, b.cap_kbps, b.fps_cap), (8_000, 30_000, 60));
         let b = cfg(&["--road", "public-derp"]).bounds();
         assert_eq!((b.start_kbps, b.cap_kbps, b.fps_cap, b.max_w), (3_000, 6_000, 30, 1920));
-        let b = cfg(&["--road", "direct", "--max-kbps", "20000", "--start-kbps", "6000", "--max-fps", "50"]).bounds();
+        let b = cfg(&[
+            "--road",
+            "direct",
+            "--max-kbps",
+            "20000",
+            "--start-kbps",
+            "6000",
+            "--max-fps",
+            "50",
+        ])
+        .bounds();
         assert_eq!((b.start_kbps, b.cap_kbps, b.fps_cap), (6_000, 20_000, 50));
         assert!(Config::from_args(["--road".to_string(), "moon".to_string()]).is_err());
     }

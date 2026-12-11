@@ -73,9 +73,37 @@ mod tests {
         String::from_utf8_lossy(&all).into_owned()
     }
 
+    /// cmdkey lists the entry as `Target: ra-m7-test`; with no entry it says
+    /// `* NONE *` (and still names the filter).
+    fn has_entry(list: &str) -> bool {
+        let l = list.to_ascii_lowercase();
+        l.contains("target: ra-m7-test") && !l.contains("* none *")
+    }
+
+    /// The text of a pseudo console's output without its escape sequences.
+    fn plain(s: &str) -> String {
+        let mut out = String::new();
+        let mut esc = false;
+        for c in s.chars() {
+            match (esc, c) {
+                (false, '\u{1b}') => esc = true,
+                (true, c) if c.is_ascii_alphabetic() => esc = false,
+                (true, _) => {}
+                (false, c) if c.is_control() => out.push(' '),
+                (false, c) => out.push(c),
+            }
+        }
+        out.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(240)
+            .collect()
+    }
+
     fn check(otp: &AgentOtp, step: &str) {
         let list = as_agent(otp, "cmdkey /list:ra-m7-test");
-        let entry = list.contains("ra-m7-test");
+        let entry = has_entry(&list);
         let blob = as_agent(
             otp,
             &format!(
@@ -88,7 +116,11 @@ mod tests {
             "m7live {step}: rotations {} cmdkey_entry {entry} dpapi_blob {dpapi}",
             otp.rotations()
         );
-        assert!(entry && dpapi, "{step}: the entry or the blob is lost");
+        assert!(
+            entry && dpapi,
+            "{step}: the entry or the blob is lost; cmdkey: {}",
+            plain(&list)
+        );
     }
 
     fn start() -> AgentOtp {
@@ -148,5 +180,92 @@ mod tests {
         assert!(otp.tick(Instant::now() + VALIDITY).expect("tick"));
         check(&otp, "rotation after recovery");
         let _ = as_agent(&otp, &format!("cmdkey /delete:ra-m7-test; Remove-Item {BLOB}"));
+    }
+
+    // Step by step, for a driver on the PC that logs agent on with FreeRDP
+    // (+auth-only) between the steps (B5's image ra-b5-freerdp). Run as an
+    // elevated Administrator over SSH: `--ignored --exact m7live_step_NAME`.
+
+    #[test]
+    #[ignore]
+    fn m7live_step_install() {
+        install_agent_password(USER).expect("install");
+        let otp = start();
+        let set = as_agent(
+            &otp,
+            &format!(
+                "{ENTRY}; ConvertTo-SecureString 'ra-m7-dpapi-value' -AsPlainText -Force | \
+                 ConvertFrom-SecureString | Set-Content {BLOB}; 'stored'"
+            ),
+        );
+        assert!(set.contains("stored"), "could not store the entry and the blob");
+        check(&otp, "step install");
+    }
+
+    #[test]
+    #[ignore]
+    fn m7live_step_rotate() {
+        let otp = start();
+        let now = Instant::now();
+        otp.issue(now).expect("issue");
+        assert!(otp.tick(now + VALIDITY).expect("tick"));
+        check(&otp, "step rotate");
+    }
+
+    #[test]
+    #[ignore]
+    fn m7live_step_restart() {
+        check(&start(), "step restart");
+    }
+
+    #[test]
+    #[ignore]
+    fn m7live_step_crash() {
+        let (account, secrets) = (LocalAccount::new(USER).unwrap(), LsaSecrets::for_user(USER));
+        let old = secrets.get(Slot::Current).unwrap().expect("current");
+        let new = os_password().unwrap();
+        secrets.put(Slot::Pending, Some(&new)).unwrap();
+        account.change(&old, &new).expect("change");
+        println!("m7live step crash: pending written, password changed, current not written");
+    }
+
+    #[test]
+    #[ignore]
+    fn m7live_step_cleanup() {
+        let otp = start();
+        let _ = as_agent(&otp, &format!("cmdkey /delete:ra-m7-test; Remove-Item {BLOB}"));
+        println!("m7live step cleanup: done");
+    }
+
+    /// The control: an administrator reset loses what DPAPI protects (KB
+    /// 309408), so the checks above can fail. Prints, asserts nothing.
+    #[test]
+    #[ignore]
+    fn m7live_step_control_reset() {
+        install_agent_password(USER).expect("reset");
+        let otp = start();
+        let list = as_agent(&otp, "cmdkey /list:ra-m7-test");
+        let blob = as_agent(
+            &otp,
+            &format!(
+                "$s = Get-Content {BLOB} | ConvertTo-SecureString; \
+                 [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))"
+            ),
+        );
+        println!(
+            "m7live control (administrator reset): cmdkey_entry {} dpapi_blob {}",
+            has_entry(&list),
+            blob.contains("ra-m7-dpapi-value")
+        );
+    }
+
+    /// The current password on stdout, one line `PW:...`, for a pipe into
+    /// FreeRDP's stdin on the PC. Never redirect this into a file.
+    #[test]
+    #[ignore]
+    fn m7live_pw_to_stdout_pipe_only() {
+        let s = LsaSecrets::for_user(USER);
+        let pw = s.get(Slot::Current).unwrap().expect("current");
+        println!("PW:{}", pw.as_str());
     }
 }

@@ -3,7 +3,7 @@
 # kernel listener? Pass: serve within 15 % of the kernel listener's fps and Mbit/s.
 #
 # Run on the bed inside `bed-linux.sh run` (the untagged test node in netns rabench; env RA_NETNS, RA_SOCKS):
-#   deploy/build/bed-linux.sh run -- bash -s -- [REPS] < tests/bed/v2-serve-vs-kernel.sh
+#   deploy/build/bed-linux.sh run --lock -- bash -s -- [REPS] < tests/bed/v2-serve-vs-kernel.sh
 # Needs ~/ra-b1f/driver/{v2-drive.mjs,node_modules/puppeteer-core} (tests/bed/v2-drive.mjs).
 #
 # Both sides use the kept prototype's binary (/opt/pod-desk/pod-desk), started again as a second process on
@@ -26,9 +26,12 @@ NODE=/home/ubuntu/.nvm/versions/node/v24.22.3/bin/node
 X="sudo -u pdesk env DISPLAY=:51 XDG_RUNTIME_DIR=/run/user/$(id -u pdesk)"
 say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
 
-exec 9>/var/lock/ra-bench.lock
-say "waiting for the bench lock"
-flock -x 9
+if [ "${RA_LOCK_HELD:-0}" != 1 ]; then   # `bed-linux.sh run --lock` holds it already
+  exec 9>/var/lock/ra-bench.lock
+  say "waiting for the bench lock"
+  flock -x 9
+fi
+sudo tailscale --socket="$RA_TS_SOCKET" status >/dev/null 2>&1 || { say "the test node is not running"; exit 1; }
 say "V2 start: bed $FQDN ($BED_IP), test node $RA_NODE, reps $REPS, out $OUT"
 
 cleanup() {

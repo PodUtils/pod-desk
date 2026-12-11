@@ -163,7 +163,7 @@ mod tests {
 machine      = "eph-12111530-ab12"
 session_user = "agent"
 cap_name     = "ajam.dev/cap/console"
-origin       = "https://eph-12111530-ab12.scylla-bebop.ts.net"
+origin       = "https://eph-12111530-ab12.example.ts.net"
 serve_https_port = 443
 relay_lane   = { listen_port = 8460, from = ["tag:controller"], ticket_keys = "/etc/pod-desk/ticket-keys.json" }
 bounds       = { cap_direct_kbps = 30000, cap_private_derp_kbps = 20000, cap_derp_kbps = 6000, cap_relay_kbps = 10000, min_kbps = 500 }

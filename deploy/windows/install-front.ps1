@@ -33,7 +33,7 @@ param(
   [string] $Sha256,
   # This node's tailnet name (front.toml `machine`); the origin is https://<Machine>.<TailnetDomain>.
   [Parameter(Mandatory)] [string] $Machine,
-  [string] $TailnetDomain = 'scylla-bebop.ts.net',
+  [Parameter(Mandatory)] [string] $TailnetDomain,
   [string] $SessionUser = 'agent',
   [int] $ServeHttpsPort = 443,
   [int] $LanePort = 8460,

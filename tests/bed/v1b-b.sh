@@ -16,8 +16,8 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 BL=$HERE/deploy/build/bed-linux.sh
-ENV_DIR=${ENV_DIR:-/c/Users/AjamX/Downloads/vps-setup/.env}
-BED=${BED:-ubuntu@100.98.92.118}
+ENV_DIR=${ENV_DIR:?set ENV_DIR}
+BED=${BED:?set BED=user@bed-host}
 API=https://api.tailscale.com/api/v2
 TS=$(date -u +%m%d%H%M%S)
 SHARE=ra-bench-v1bshare-$TS-t1

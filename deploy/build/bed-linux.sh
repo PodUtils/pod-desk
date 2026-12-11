@@ -26,12 +26,12 @@
 #                                 RA_NETNS=rabench), then netem off and node-down (EXIT trap)
 #   bed-linux.sh status
 #
-# Env: BED (default ubuntu@100.98.92.118), ENV_DIR (default the main vps-setup checkout's .env, read in
+# Env (required): BED (user@host of the bed, over the tailnet), ENV_DIR (the directory holding the Tailscale API keys, read in
 # place; never copied), SSH_OPTS. Secrets never appear on a command line or in output.
 set -euo pipefail
 
-BED=${BED:-ubuntu@100.98.92.118}
-ENV_DIR=${ENV_DIR:-/c/Users/AjamX/Downloads/vps-setup/.env}
+BED=${BED:?set BED=user@bed-host}
+ENV_DIR=${ENV_DIR:?set ENV_DIR to the directory of tailscale-api.txt (and tailscale-2-*.txt)}
 API=https://api.tailscale.com/api/v2
 NS=rabench
 # shellcheck disable=SC2206

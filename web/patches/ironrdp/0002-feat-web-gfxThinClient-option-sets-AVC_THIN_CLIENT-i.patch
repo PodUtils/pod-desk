@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Azathothas <AjamX101@gmail.com>
+Date: Fri, 11 Dec 2026 14:45:00 +0545
+Subject: [PATCH] feat(web): gfxThinClient option sets AVC_THIN_CLIENT in the
+ RDPGFX 10.3+ sets (pod-desk C-1)
+
+A GPU-less Windows server answers a client offering AVC with the mixed profile (event 162
+"Initial profile: 2"): H.264 for a few regions, RemoteFX Progressive decoded in WASM for the rest.
+With AVC_THIN_CLIENT it sends the whole screen as AVC444v2 luma-only pictures (profile 2048).
+
+Drop-when: upstream IronRDP offers the flag (Devolutions/IronRDP#2703), or a V5-style run against
+Windows shows profile 2048 without it.
+---
+ crates/ironrdp-web/src/session.rs             | 107 +++++++++++++++++-
+ .../iron-remote-desktop-rdp/src/main.ts       |   9 ++
+ 2 files changed, 111 insertions(+), 5 deletions(-)
+
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index 9f8513cc..b8419969 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -133,6 +133,7 @@ struct SessionBuilderInner {
+     enable_server_pointer: bool,
+     legacy_graphics: bool,
+     gfx_h264: bool,
++    gfx_thin_client: bool,
+     outbound_message_size_limit: Option<usize>,
+     performance_flags: Option<PerformanceFlags>,
+     desktop_scale_factor: Option<u32>,
+@@ -194,6 +195,7 @@ impl Default for SessionBuilderInner {
+             enable_server_pointer: true,
+             legacy_graphics: false,
+             gfx_h264: false,
++            gfx_thin_client: false,
+             outbound_message_size_limit: None,
+             performance_flags: None,
+             desktop_scale_factor: None,
+@@ -401,6 +403,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             |enable_server_pointer: bool| { self.0.borrow_mut().enable_server_pointer = enable_server_pointer };
+             |legacy_graphics: bool| { self.0.borrow_mut().legacy_graphics = legacy_graphics };
+             |gfx_h264: bool| { self.0.borrow_mut().gfx_h264 = gfx_h264 };
++            |gfx_thin_client: bool| { self.0.borrow_mut().gfx_thin_client = gfx_thin_client };
+             |outbound_message_size_limit: f64| {
+                 let limit = if outbound_message_size_limit >= 0.0 && outbound_message_size_limit <= f64::from(u32::MAX) {
+                     #[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+@@ -851,6 +854,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             .transpose()?;
+ 
+         let gfx_h264 = self.0.borrow().gfx_h264;
++        let gfx_thin_client = self.0.borrow().gfx_thin_client;
+         let h264 = if gfx_h264 && !legacy_graphics {
+             crate::h264::supported_codec().await
+         } else {
+@@ -879,6 +883,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             camera_channels,
+             legacy_graphics,
+             h264: h264.map(|codec| (codec, input_events_tx.clone())),
++            gfx_thin_client,
+             rail,
+         }))
+         .await?;
+@@ -2666,6 +2671,8 @@ struct ConnectParams {
+     legacy_graphics: bool,
+     /// The WebCodecs codec string to decode H.264 with, and where to announce finished pictures.
+     h264: Option<(&'static str, mpsc::UnboundedSender<RdpInputEvent>)>,
++    /// `AVC_THIN_CLIENT` in the version 10.3 and later sets when H.264 is offered ([`with_avc_thin_client`]).
++    gfx_thin_client: bool,
+     /// The RAIL channel of a RemoteApp session.
+     rail: Option<RailClient>,
+ }
+@@ -2729,19 +2736,64 @@ impl GraphicsPipelineHandler for AvcDisabledGraphicsPipelineHandler {
+ 
+ /// The graphics pipeline's handler when the browser decodes H.264: the capability sets the pipeline
+ /// offers by default, with version 10.7 without scaled maps, as without H.264
+-/// ([`without_scaled_maps`]).
+-struct H264GraphicsPipelineHandler;
++/// ([`without_scaled_maps`]), and with `AVC_THIN_CLIENT` if `thin_client` ([`with_avc_thin_client`]).
++struct H264GraphicsPipelineHandler {
++    thin_client: bool,
++}
+ 
+ impl GraphicsPipelineHandler for H264GraphicsPipelineHandler {
+     fn capabilities(&self) -> Vec<CapabilitySet> {
++        let thin_client = self.thin_client;
+         NoopGraphicsPipelineHandler
+             .capabilities()
+             .into_iter()
+             .map(without_scaled_maps)
++            .map(|capability| {
++                if thin_client {
++                    with_avc_thin_client(capability)
++                } else {
++                    capability
++                }
++            })
+             .collect()
+     }
+ }
+ 
++/// `capability` with `AVC_THIN_CLIENT` if it is version 10.3 or later ([MS-RDPEGFX] 2.2.3.6 to 2.2.3.10).
++///
++/// A server without a GPU (Windows Server 2022 measured) answers a client offering AVC with the mixed
++/// profile, H.264 only for some regions and RemoteFX Progressive for the rest, decoded in WASM on the
++/// browser's main thread. With `AVC_THIN_CLIENT` it encodes the whole screen as AVC444v2 luma-only (4:2:0)
++/// pictures, which the browser decodes: on a video, 43 instead of 24 frames per second and 5.3 instead of
++/// 13 Mbit/s, colored text a little softer.
++///
++/// [MS-RDPEGFX]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/
++fn with_avc_thin_client(capability: CapabilitySet) -> CapabilitySet {
++    use ironrdp_egfx::pdu::{CapabilitiesV103Flags, CapabilitiesV104Flags, CapabilitiesV107Flags};
++
++    match capability {
++        CapabilitySet::V10_3 { flags } => CapabilitySet::V10_3 {
++            flags: flags | CapabilitiesV103Flags::AVC_THIN_CLIENT,
++        },
++        CapabilitySet::V10_4 { flags } => CapabilitySet::V10_4 {
++            flags: flags | CapabilitiesV104Flags::AVC_THIN_CLIENT,
++        },
++        CapabilitySet::V10_5 { flags } => CapabilitySet::V10_5 {
++            flags: flags | CapabilitiesV104Flags::AVC_THIN_CLIENT,
++        },
++        CapabilitySet::V10_6 { flags } => CapabilitySet::V10_6 {
++            flags: flags | CapabilitiesV104Flags::AVC_THIN_CLIENT,
++        },
++        CapabilitySet::V10_6Err { flags } => CapabilitySet::V10_6Err {
++            flags: flags | CapabilitiesV104Flags::AVC_THIN_CLIENT,
++        },
++        CapabilitySet::V10_7 { flags } => CapabilitySet::V10_7 {
++            flags: flags | CapabilitiesV107Flags::AVC_THIN_CLIENT,
++        },
++        other => other,
++    }
++}
++
+ /// `capability`, asking for unscaled surface maps if it is version 10.7 (`SCALEDMAP_DISABLE`,
+ /// [MS-RDPEGFX] 2.2.3.10).
+ ///
+@@ -2892,6 +2944,7 @@ async fn connect(
+         camera_channels,
+         legacy_graphics,
+         h264,
++        gfx_thin_client,
+         rail,
+     }: ConnectParams,
+ ) -> Result<(connector::ConnectionResult, WebSocket, BytesMut), IronError> {
+@@ -2937,8 +2990,13 @@ async fn connect(
+                     });
+                     Box::new(crate::h264::WebCodecsDecoder::new(codec, &budget, notify))
+                 };
+-                GraphicsPipelineClient::new(Box::new(H264GraphicsPipelineHandler), Some(h264_decoder()))
+-                    .with_h264_decoder_factory(Box::new(move || Some(h264_decoder())))
++                GraphicsPipelineClient::new(
++                    Box::new(H264GraphicsPipelineHandler {
++                        thin_client: gfx_thin_client,
++                    }),
++                    Some(h264_decoder()),
++                )
++                .with_h264_decoder_factory(Box::new(move || Some(h264_decoder())))
+             }
+             None => graphics_pipeline_without_h264(),
+         };
+@@ -3399,7 +3457,7 @@ mod tests {
+     fn with_h264_version_10_7_asks_for_unscaled_surface_maps() {
+         use ironrdp_egfx::pdu::CapabilitiesV107Flags;
+ 
+-        let capabilities = H264GraphicsPipelineHandler.capabilities();
++        let capabilities = H264GraphicsPipelineHandler { thin_client: false }.capabilities();
+         let defaults = NoopGraphicsPipelineHandler.capabilities();
+ 
+         assert_eq!(capabilities.len(), defaults.len(), "{capabilities:?}");
+@@ -3414,6 +3472,45 @@ mod tests {
+         assert!(!v10_7.contains(CapabilitiesV107Flags::AVC_DISABLED), "{v10_7:?}");
+     }
+ 
++    // oracle: spec MS-RDPEGFX §2.2.3.6-2.2.3.10 - AVC_THIN_CLIENT (0x40) is defined from version 10.3 on;
++    // the client sets it only when asked (gfxThinClient), never with AVC off, and leaves older sets alone
++    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
++    #[cfg_attr(not(target_arch = "wasm32"), test)]
++    fn thin_client_sets_avc_thin_client_from_version_10_3() {
++        use ironrdp_egfx::pdu::{CapabilitiesV103Flags, CapabilitiesV104Flags, CapabilitiesV107Flags};
++
++        fn thin(capability: &CapabilitySet) -> Option<bool> {
++            match capability {
++                CapabilitySet::V10_3 { flags } => Some(flags.contains(CapabilitiesV103Flags::AVC_THIN_CLIENT)),
++                CapabilitySet::V10_4 { flags }
++                | CapabilitySet::V10_5 { flags }
++                | CapabilitySet::V10_6 { flags }
++                | CapabilitySet::V10_6Err { flags } => Some(flags.contains(CapabilitiesV104Flags::AVC_THIN_CLIENT)),
++                CapabilitySet::V10_7 { flags } => Some(flags.contains(CapabilitiesV107Flags::AVC_THIN_CLIENT)),
++                _ => None,
++            }
++        }
++
++        let plain = H264GraphicsPipelineHandler { thin_client: false }.capabilities();
++        let thin_caps = H264GraphicsPipelineHandler { thin_client: true }.capabilities();
++        assert_eq!(plain.len(), thin_caps.len());
++        assert!(plain.iter().filter_map(thin).all(|t| !t), "{plain:?}");
++        let flagged: Vec<bool> = thin_caps.iter().filter_map(thin).collect();
++        assert!(flagged.len() >= 5 && flagged.iter().all(|t| *t), "{thin_caps:?}");
++        for (a, b) in plain.iter().zip(&thin_caps) {
++            if thin(a).is_none() {
++                assert_eq!(a, b, "versions before 10.3 are unchanged");
++            }
++        }
++        assert!(
++            AvcDisabledGraphicsPipelineHandler
++                .capabilities()
++                .iter()
++                .filter_map(thin)
++                .all(|t| !t)
++        );
++    }
++
+     // Test helpers
+     fn create_test_input_channel() -> (
+         mpsc::UnboundedSender<RdpInputEvent>,
+diff --git a/web-client/iron-remote-desktop-rdp/src/main.ts b/web-client/iron-remote-desktop-rdp/src/main.ts
+index 63c1542a..fe1ca0e4 100644
+--- a/web-client/iron-remote-desktop-rdp/src/main.ts
++++ b/web-client/iron-remote-desktop-rdp/src/main.ts
+@@ -177,6 +177,15 @@ export function gfxH264(enable: boolean): Extension {
+     return new Extension('gfx_h264', enable);
+ }
+ 
++/**
++ * With `gfxH264`: set `AVC_THIN_CLIENT` in the RDPGFX 10.3-10.7 capability sets. A Windows server without a GPU then
++ * sends the whole screen as H.264 (AVC444v2 luma-only, 4:2:0) instead of mixing H.264 regions with RemoteFX
++ * Progressive: far fewer bits and frames decoded by the browser, coloured text slightly softer.
++ */
++export function gfxThinClient(enable: boolean): Extension {
++    return new Extension('gfx_thin_client', enable);
++}
++
+ /**
+  * The `performanceFlags` of the Extended Info Packet (MS-RDPBCGR 2.2.1.11.1.1.1), such as
+  * 0x1 to leave out the wallpaper or 0x20 to leave out the cursor shadow on a slow link.

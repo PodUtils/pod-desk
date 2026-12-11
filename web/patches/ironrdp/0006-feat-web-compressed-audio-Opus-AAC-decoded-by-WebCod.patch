@@ -1,0 +1,603 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Azathothas <AjamX101@gmail.com>
+Date: Fri, 11 Dec 2026 15:21:10 +0545
+Subject: [PATCH] feat(web): compressed audio (Opus, AAC) decoded by WebCodecs
+ AudioDecoder (pod-desk C-5)
+
+audioCodecs(['opus', 'mp4a.40.2']) has the RDPSND backend take the server's own Opus and AAC
+entries ahead of PCM, in the page's order, and forward their packets as `encoded` messages with
+the WebCodecs codec string. AudioPlayer (exported, with supportedAudioCodecs) plays every message
+type on an AudioContext, decoding compressed packets with AudioDecoder (AAC as ADTS, or raw with
+an AAC-LC AudioSpecificConfig). Opus ~0.1 Mbit/s and AAC ~0.2 where 44.1 kHz PCM takes 1.4.
+
+Drop-when: upstream decodes a compressed RDPSND format in the web client.
+---
+ crates/ironrdp-web/src/audio.rs               | 171 +++++++++++++-
+ crates/ironrdp-web/src/session.rs             |   9 +-
+ web-client/iron-remote-desktop-rdp/README.md  |  14 +-
+ .../src/audioPlayer.ts                        | 220 ++++++++++++++++++
+ .../iron-remote-desktop-rdp/src/main.test.ts  |  24 ++
+ .../iron-remote-desktop-rdp/src/main.ts       |  13 ++
+ 6 files changed, 444 insertions(+), 7 deletions(-)
+ create mode 100644 web-client/iron-remote-desktop-rdp/src/audioPlayer.ts
+
+diff --git a/crates/ironrdp-web/src/audio.rs b/crates/ironrdp-web/src/audio.rs
+index 7658c4ec..fb93d8f8 100644
+--- a/crates/ironrdp-web/src/audio.rs
++++ b/crates/ironrdp-web/src/audio.rs
+@@ -25,6 +25,14 @@ pub(crate) enum AudioMessage {
+         channels: u16,
+         data: Vec<u8>,
+     },
++    /// One packet of a compressed format the page decodes with WebCodecs `AudioDecoder` (pod-desk C-5):
++    /// an Opus packet, or AAC wave data. `codec` is the WebCodecs codec string.
++    Encoded {
++        codec: &'static str,
++        sample_rate: u32,
++        channels: u16,
++        data: Vec<u8>,
++    },
+     /// Server volume, 0..=0xFFFF per channel, on the logarithmic scale defined by [MS-RDPEA §2.2.2.2].
+     ///
+     /// [MS-RDPEA §2.2.2.2]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpea/d58d4d57-cb36-453a-866f-86beacc6d79b
+@@ -37,6 +45,60 @@ pub(crate) enum AudioMessage {
+ pub(crate) struct WasmAudioBackend {
+     tx: mpsc::UnboundedSender<RdpInputEvent>,
+     formats: Vec<AudioFormat>,
++    /// The compressed formats the page decodes, by WebCodecs codec string (pod-desk C-5).
++    codecs: Vec<CompressedCodec>,
++}
++
++/// A compressed RDPSND format the page can decode with WebCodecs `AudioDecoder` (pod-desk C-5).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) enum CompressedCodec {
++    /// `WAVE_FORMAT_OPUS` (0x704F): one Opus packet per wave; what a pod-desk server sends.
++    Opus,
++    /// `WAVE_FORMAT_AAC_MS` (0xA106): AAC-LC; what Windows offers first.
++    Aac,
++}
++
++impl CompressedCodec {
++    /// The codecs named in `list`, a comma-separated list of WebCodecs codec strings (`opus`, `mp4a.40.2`),
++    /// in the page's order of preference; unknown names are left out.
++    pub(crate) fn parse_list(list: &str) -> Vec<Self> {
++        let mut codecs = Vec::new();
++        for name in list.split(',').map(str::trim) {
++            let codec = match name {
++                "opus" => Self::Opus,
++                "mp4a.40.2" => Self::Aac,
++                "" => continue,
++                other => {
++                    debug!(codec = other, "Unknown audio codec ignored");
++                    continue;
++                }
++            };
++            if !codecs.contains(&codec) {
++                codecs.push(codec);
++            }
++        }
++        codecs
++    }
++
++    fn wave_format(self) -> WaveFormat {
++        match self {
++            Self::Opus => WaveFormat::OPUS,
++            Self::Aac => WaveFormat::AAC_MS,
++        }
++    }
++
++    fn webcodecs(self) -> &'static str {
++        match self {
++            Self::Opus => "opus",
++            Self::Aac => "mp4a.40.2",
++        }
++    }
++
++    fn of(format: WaveFormat) -> Option<Self> {
++        [Self::Opus, Self::Aac]
++            .into_iter()
++            .find(|codec| codec.wave_format() == format)
++    }
+ }
+ 
+ impl WasmAudioBackend {
+@@ -54,9 +116,17 @@ impl WasmAudioBackend {
+         Self {
+             tx,
+             formats: vec![pcm(48_000, 2), pcm(44_100, 2), pcm(22_050, 2)],
++            codecs: Vec::new(),
+         }
+     }
+ 
++    /// Also takes the compressed formats in `codecs`, in that order and ahead of PCM, when the server
++    /// offers them (pod-desk C-5).
++    pub(crate) fn with_codecs(mut self, codecs: Vec<CompressedCodec>) -> Self {
++        self.codecs = codecs;
++        self
++    }
++
+     fn send(&self, message: AudioMessage) {
+         if self.tx.unbounded_send(RdpInputEvent::Audio(message)).is_err() {
+             debug!("Audio message dropped: the session loop is gone");
+@@ -69,8 +139,34 @@ impl RdpsndClientHandler for WasmAudioBackend {
+         &self.formats
+     }
+ 
++    /// The server's own entries of the compressed formats the page decodes, in the page's order (the
++    /// client may only advertise formats the server offered, MS-RDPEA 2.2.2.2, and an AAC entry carries
++    /// the server's codec data), then 16-bit PCM.
++    fn choose_formats(&self, server_formats: &[AudioFormat]) -> Vec<AudioFormat> {
++        let mut chosen = Vec::new();
++        for codec in &self.codecs {
++            chosen.extend(
++                server_formats
++                    .iter()
++                    .filter(|format| format.format == codec.wave_format() && format.n_channels <= 2)
++                    .cloned(),
++            );
++        }
++        chosen.extend(self.formats.iter().cloned());
++        chosen
++    }
++
+     fn wave(&mut self, format: &AudioFormat, _ts: u32, data: Cow<'_, [u8]>) {
+-        // Rdpsnd supplies a negotiated entry from get_formats(), which contains only 16-bit PCM.
++        if let Some(codec) = CompressedCodec::of(format.format) {
++            self.send(AudioMessage::Encoded {
++                codec: codec.webcodecs(),
++                sample_rate: format.n_samples_per_sec,
++                channels: format.n_channels,
++                data: data.into_owned(),
++            });
++            return;
++        }
++        // Otherwise a negotiated entry from get_formats(), which holds only 16-bit PCM.
+         self.send(AudioMessage::Wave {
+             sample_rate: format.n_samples_per_sec,
+             channels: format.n_channels,
+@@ -113,6 +209,18 @@ pub(crate) fn to_js(message: AudioMessage) -> JsValue {
+             set("channels", JsValue::from(channels));
+             set("data", js_sys::Uint8Array::from(data.as_slice()).into());
+         }
++        AudioMessage::Encoded {
++            codec,
++            sample_rate,
++            channels,
++            data,
++        } => {
++            set("type", JsValue::from_str("encoded"));
++            set("codec", JsValue::from_str(codec));
++            set("sampleRate", JsValue::from(sample_rate));
++            set("channels", JsValue::from(channels));
++            set("data", js_sys::Uint8Array::from(data.as_slice()).into());
++        }
+         AudioMessage::Volume { left, right } => {
+             set("type", JsValue::from_str("volume"));
+             set("left", JsValue::from(f64::from(left) / f64::from(u16::MAX)));
+@@ -200,6 +308,67 @@ mod tests {
+         }
+     }
+ 
++    fn server_format(format: WaveFormat, rate: u32, avg: u32, data: Option<Vec<u8>>) -> AudioFormat {
++        AudioFormat {
++            format,
++            n_channels: 2,
++            n_samples_per_sec: rate,
++            n_avg_bytes_per_sec: avg,
++            n_block_align: 4,
++            bits_per_sample: 16,
++            data,
++        }
++    }
++
++    // oracle: pod-desk C-5 - the page's compressed codecs go first, in its order, as the server's own
++    // entries (codec data kept, MS-RDPEA 2.2.2.2 allows only offered formats), then PCM; nothing new
++    // without codecs
++    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
++    #[cfg_attr(not(target_arch = "wasm32"), test)]
++    fn compressed_formats_the_page_decodes_go_first_as_the_server_offered_them() {
++        let aac = server_format(WaveFormat::AAC_MS, 44_100, 24_000, Some(vec![1, 2, 3]));
++        let opus = server_format(WaveFormat::OPUS, 48_000, 16_000, None);
++        let server = [aac.clone(), opus.clone(), expected_formats()[1].clone()];
++
++        let (backend, _rx) = backend();
++        assert_eq!(backend.choose_formats(&server), expected_formats());
++
++        let (tx, _rx) = mpsc::unbounded();
++        let backend = WasmAudioBackend::new(tx).with_codecs(CompressedCodec::parse_list("opus, mp4a.40.2,flac"));
++        let mut expected = vec![opus, aac];
++        expected.extend(expected_formats());
++        assert_eq!(backend.choose_formats(&server), expected);
++    }
++
++    // oracle: pod-desk C-5 - a wave of a compressed format reaches the page as an encoded packet
++    // with its WebCodecs codec string, unchanged
++    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
++    #[cfg_attr(not(target_arch = "wasm32"), test)]
++    fn compressed_waves_reach_the_page_as_encoded_packets() {
++        let (tx, mut rx) = mpsc::unbounded();
++        let mut backend = WasmAudioBackend::new(tx).with_codecs(vec![CompressedCodec::Aac, CompressedCodec::Opus]);
++        for (format, codec) in [
++            (server_format(WaveFormat::OPUS, 48_000, 16_000, None), "opus"),
++            (server_format(WaveFormat::AAC_MS, 44_100, 24_000, None), "mp4a.40.2"),
++        ] {
++            backend.wave(&format, 0, Cow::Borrowed(&[9, 8, 7]));
++            match next_audio(&mut rx) {
++                AudioMessage::Encoded {
++                    codec: got,
++                    sample_rate,
++                    channels,
++                    data,
++                } => {
++                    assert_eq!(got, codec);
++                    assert_eq!(sample_rate, format.n_samples_per_sec);
++                    assert_eq!(channels, 2);
++                    assert_eq!(data, [9, 8, 7]);
++                }
++                other => panic!("expected an encoded packet, got {other:?}"),
++            }
++        }
++    }
++
+     fn expected_formats() -> [AudioFormat; 3] {
+         [
+             AudioFormat {
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index 69f32e19..4070678a 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -129,6 +129,7 @@ struct SessionBuilderInner {
+     rail_windows_callback: Option<js_sys::Function>,
+     rail_execute_result_callback: Option<js_sys::Function>,
+     audio_playback_callback: Option<js_sys::Function>,
++    audio_codecs: String,
+     camera_callback: Option<js_sys::Function>,
+     camera_name: Option<String>,
+     camera_h264: bool,
+@@ -192,6 +193,7 @@ impl Default for SessionBuilderInner {
+ 
+             use_display_control: false,
+             audio_playback_callback: None,
++            audio_codecs: String::new(),
+             camera_callback: None,
+             camera_name: None,
+             camera_h264: false,
+@@ -396,6 +398,10 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+                 // A function told when to capture (see camera::to_js); anything else turns the camera off.
+                 self.0.borrow_mut().camera_callback = camera.dyn_into::<js_sys::Function>().ok();
+             };
++            |audio_codecs: String| {
++                // Compressed audio formats the page decodes (pod-desk C-5): "opus", "mp4a.40.2", comma-separated.
++                self.0.borrow_mut().audio_codecs = audio_codecs;
++            };
+             |camera_name: String| {
+                 if !camera_name.is_empty() {
+                     self.0.borrow_mut().camera_name = Some(camera_name);
+@@ -715,6 +721,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+ 
+         // Audio playback (RDPSND) when a callback takes the audio.
+         let audio_playback_callback = self.0.borrow().audio_playback_callback.clone();
++        let audio_codecs = crate::audio::CompressedCodec::parse_list(&self.0.borrow().audio_codecs);
+         config.audio_playback_mode = Some(if audio_playback_callback.is_some() {
+             connector::AudioPlaybackMode::Client
+         } else {
+@@ -897,7 +904,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             held_layout: held_layout.clone(),
+             audio_backend: audio_playback_callback
+                 .is_some()
+-                .then(|| crate::audio::WasmAudioBackend::new(input_events_tx.clone())),
++                .then(|| crate::audio::WasmAudioBackend::new(input_events_tx.clone()).with_codecs(audio_codecs)),
+             camera_channels,
+             legacy_graphics,
+             h264: h264.map(|codec| (codec, input_events_tx.clone())),
+diff --git a/web-client/iron-remote-desktop-rdp/README.md b/web-client/iron-remote-desktop-rdp/README.md
+index a29827bc..165915e2 100644
+--- a/web-client/iron-remote-desktop-rdp/README.md
++++ b/web-client/iron-remote-desktop-rdp/README.md
+@@ -131,15 +131,19 @@ The embedding application owns playback, scheduling, and audio resources.
+ 
+ The callback receives these message shapes.
+ 
+-| Message                                        | Fields                                                                                                                           |
+-| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+-| `{ type: 'wave', sampleRate, channels, data }` | `sampleRate` is in Hz; `channels` is the channel count; `data` is a `Uint8Array` of interleaved signed 16-bit little-endian PCM. |
+-| `{ type: 'volume', left, right }`              | Each number is the corresponding raw SNDVOL channel value divided by 65535, ranging from 0 (silence) to 1 (full volume).         |
+-| `{ type: 'close' }`                            | Playback closed or format negotiation started, including the initial negotiation before any wave.                                |
++| Message                                                  | Fields                                                                                                                           |
++| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
++| `{ type: 'wave', sampleRate, channels, data }`           | `sampleRate` is in Hz; `channels` is the channel count; `data` is a `Uint8Array` of interleaved signed 16-bit little-endian PCM. |
++| `{ type: 'volume', left, right }`                        | Each number is the corresponding raw SNDVOL channel value divided by 65535, ranging from 0 (silence) to 1 (full volume).         |
++| `{ type: 'close' }`                                      | Playback closed or format negotiation started, including the initial negotiation before any wave.                                |
++| `{ type: 'encoded', codec, sampleRate, channels, data }` | Only with `audioCodecs`: one packet of a compressed format, `codec` its WebCodecs codec string (`opus`, `mp4a.40.2`).            |
+ 
+ The volume numbers preserve the protocol's logarithmic level scale, as specified by [MS-RDPEA §2.2.4.1 Volume PDU] and [§2.2.2.2 Client Audio Formats and Version PDU].
+ They are not linear amplitude gains; mapping them to a playback API is the embedding application's responsibility.
+ The extension advertises stereo 16-bit PCM at 48,000, 44,100, and 22,050 Hz in that preference order.
++With `audioCodecs(codecs)` it advertises, ahead of PCM and in the given order, the server's own Opus (`opus`) and AAC
++(`mp4a.40.2`) entries it offered. `AudioPlayer` plays every message type on an `AudioContext`, decoding compressed
++packets with WebCodecs `AudioDecoder`, and `supportedAudioCodecs()` lists the codecs this browser decodes.
+ 
+ A `close` message can arrive while the application has no active playback and again during renegotiation.
+ It does not mean the RDP session ended, and subsequent wave messages can resume playback.
+diff --git a/web-client/iron-remote-desktop-rdp/src/audioPlayer.ts b/web-client/iron-remote-desktop-rdp/src/audioPlayer.ts
+new file mode 100644
+index 00000000..bb23b4ae
+--- /dev/null
++++ b/web-client/iron-remote-desktop-rdp/src/audioPlayer.ts
+@@ -0,0 +1,220 @@
++// pod-desk C-5: plays the messages of `audioPlayback` with Web Audio, decoding compressed audio (Opus, AAC) with
++// WebCodecs `AudioDecoder`.
++
++/** The messages `audioPlayback` hands its callback (README.md, Audio playback). */
++export type AudioPlaybackMessage =
++    | { type: 'wave'; sampleRate: number; channels: number; data: Uint8Array }
++    | { type: 'encoded'; codec: string; sampleRate: number; channels: number; data: Uint8Array }
++    | { type: 'volume'; left: number; right: number }
++    | { type: 'close' };
++
++/** The candidates `supportedAudioCodecs` probes, in the order of preference `audioCodecs` gets them. */
++export const AUDIO_CODECS = ['opus', 'mp4a.40.2'] as const;
++
++/**
++ * The compressed audio codecs this browser's WebCodecs `AudioDecoder` decodes, among `candidates`, in their order: what
++ * to pass to `audioCodecs`. Empty without WebCodecs audio.
++ */
++export async function supportedAudioCodecs(candidates: readonly string[] = AUDIO_CODECS): Promise<string[]> {
++    if (typeof AudioDecoder === 'undefined') {
++        return [];
++    }
++    const supported: string[] = [];
++    for (const codec of candidates) {
++        const sampleRate = codec === 'opus' ? 48000 : 44100;
++        try {
++            const result = await AudioDecoder.isConfigSupported({ codec, sampleRate, numberOfChannels: 2 });
++            if (result.supported === true) {
++                supported.push(codec);
++            }
++        } catch {
++            // not supported
++        }
++    }
++    return supported;
++}
++
++/** Sampling frequency indexes of the AAC AudioSpecificConfig (ISO/IEC 14496-3 1.6.3.4). */
++const AAC_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
++
++/**
++ * The AudioSpecificConfig of AAC-LC at `sampleRate` with `channels`, for wave data that comes without ADTS headers;
++ * undefined for a rate AAC has no index for.
++ */
++export function aacLcConfig(sampleRate: number, channels: number): Uint8Array | undefined {
++    const index = AAC_RATES.indexOf(sampleRate);
++    if (index < 0 || channels < 1 || channels > 7) {
++        return undefined;
++    }
++    // audioObjectType 2 (5 bits), samplingFrequencyIndex (4), channelConfiguration (4), GASpecificConfig zeros (3).
++    return new Uint8Array([(2 << 3) | (index >> 1), ((index & 1) << 7) | (channels << 3)]);
++}
++
++/** Whether `data` starts with an ADTS header (syncword 0xFFF). */
++export function isAdts(data: Uint8Array): boolean {
++    return data.length >= 7 && data[0] === 0xff && (data[1] & 0xf0) === 0xf0;
++}
++
++export interface AudioPlayerStats {
++    waves: number;
++    encoded: number;
++    decoded: number;
++    decodeErrors: number;
++    bytes: number;
++    codec: string | null;
++    sampleRate: number | null;
++}
++
++/**
++ * Plays what `audioPlayback` receives on an `AudioContext` the page made (on a user gesture), a few tens of
++ * milliseconds ahead of the context's clock: PCM waves directly, compressed packets through one `AudioDecoder` per
++ * codec configuration. Volume messages are left to the remote mixer.
++ *
++ * ```ts
++ * const player = new AudioPlayer(new AudioContext({ latencyHint: 'interactive' }));
++ * builder.withExtension(audioPlayback(player.callback)).withExtension(audioCodecs(await supportedAudioCodecs()));
++ * ```
++ */
++export class AudioPlayer {
++    readonly stats: AudioPlayerStats = {
++        waves: 0,
++        encoded: 0,
++        decoded: 0,
++        decodeErrors: 0,
++        bytes: 0,
++        codec: null,
++        sampleRate: null,
++    };
++    private next = 0;
++    private decoder: AudioDecoder | null = null;
++    private decoderKey = '';
++    private timestamp = 0;
++
++    constructor(
++        readonly context: AudioContext,
++        private readonly lead = 0.06,
++    ) {}
++
++    /** The function to pass to `audioPlayback`. */
++    readonly callback = (message: unknown): void => {
++        const m = message as AudioPlaybackMessage;
++        switch (m.type) {
++            case 'wave':
++                this.stats.waves++;
++                this.stats.bytes += m.data.byteLength;
++                this.stats.codec = 'pcm';
++                this.stats.sampleRate = m.sampleRate;
++                this.playPcm(m.sampleRate, m.channels, m.data);
++                break;
++            case 'encoded':
++                this.stats.encoded++;
++                this.stats.bytes += m.data.byteLength;
++                this.stats.codec = m.codec;
++                this.stats.sampleRate = m.sampleRate;
++                this.decode(m.codec, m.sampleRate, m.channels, m.data);
++                break;
++            case 'close':
++                this.next = 0;
++                break;
++            default:
++                break;
++        }
++    };
++
++    /** Stops decoding; the context stays the page's. */
++    close(): void {
++        this.closeDecoder();
++    }
++
++    private playPcm(sampleRate: number, channels: number, data: Uint8Array): void {
++        const pcm = new Int16Array(data.buffer, data.byteOffset, data.byteLength >> 1);
++        const frames = Math.floor(pcm.length / channels);
++        if (frames === 0) {
++            return;
++        }
++        const buffer = this.context.createBuffer(channels, frames, sampleRate);
++        for (let c = 0; c < channels; c++) {
++            const out = buffer.getChannelData(c);
++            for (let i = 0; i < frames; i++) {
++                out[i] = pcm[i * channels + c] / 32768;
++            }
++        }
++        this.schedule(buffer);
++    }
++
++    private decode(codec: string, sampleRate: number, channels: number, data: Uint8Array): void {
++        if (typeof AudioDecoder === 'undefined') {
++            this.stats.decodeErrors++;
++            return;
++        }
++        const adts = codec === 'opus' ? false : isAdts(data);
++        const key = `${codec}/${sampleRate}/${channels}/${adts}`;
++        if (this.decoder === null || this.decoderKey !== key) {
++            this.closeDecoder();
++            const config: AudioDecoderConfig = { codec, sampleRate, numberOfChannels: channels };
++            if (codec !== 'opus' && !adts) {
++                const description = aacLcConfig(sampleRate, channels);
++                if (description !== undefined) {
++                    config.description = description;
++                }
++            }
++            this.decoder = new AudioDecoder({
++                output: (audio) => this.play(audio),
++                error: () => {
++                    this.stats.decodeErrors++;
++                    this.decoder = null;
++                },
++            });
++            this.decoder.configure(config);
++            this.decoderKey = key;
++            this.timestamp = 0;
++        }
++        try {
++            this.decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: this.timestamp, data }));
++            this.timestamp += 20000;
++        } catch {
++            this.stats.decodeErrors++;
++            this.closeDecoder();
++        }
++    }
++
++    private play(audio: AudioData): void {
++        try {
++            this.stats.decoded++;
++            const buffer = this.context.createBuffer(audio.numberOfChannels, audio.numberOfFrames, audio.sampleRate);
++            for (let c = 0; c < audio.numberOfChannels; c++) {
++                const plane = new Float32Array(audio.numberOfFrames);
++                audio.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
++                buffer.copyToChannel(plane, c);
++            }
++            this.schedule(buffer);
++        } finally {
++            audio.close();
++        }
++    }
++
++    private schedule(buffer: AudioBuffer): void {
++        const source = this.context.createBufferSource();
++        source.buffer = buffer;
++        source.connect(this.context.destination);
++        const now = this.context.currentTime;
++        // (Re)start a lead ahead when the queue ran dry or drifted far ahead.
++        if (this.next < now + 0.02 || this.next > now + 0.5) {
++            this.next = now + this.lead;
++        }
++        source.start(this.next);
++        this.next += buffer.duration;
++    }
++
++    private closeDecoder(): void {
++        if (this.decoder !== null && this.decoder.state !== 'closed') {
++            try {
++                this.decoder.close();
++            } catch {
++                // already closed
++            }
++        }
++        this.decoder = null;
++        this.decoderKey = '';
++    }
++}
+diff --git a/web-client/iron-remote-desktop-rdp/src/main.test.ts b/web-client/iron-remote-desktop-rdp/src/main.test.ts
+index 8743e0ff..492f6c84 100644
+--- a/web-client/iron-remote-desktop-rdp/src/main.test.ts
++++ b/web-client/iron-remote-desktop-rdp/src/main.test.ts
+@@ -137,3 +137,27 @@ describe('RemoteApp extensions', () => {
+         expect(captured.extensions[0].value).toEqual({ program: '||notepad' });
+     });
+ });
++
++describe('compressed audio (pod-desk C-5)', () => {
++    it('passes the codecs as one comma-separated extension value', async () => {
++        const { audioCodecs } = await import('./main');
++        captured.extensions.length = 0;
++        audioCodecs(['opus', 'mp4a.40.2']);
++        expect(captured.extensions).toEqual([{ name: 'audio_codecs', value: 'opus,mp4a.40.2' }]);
++    });
++
++    it('builds the AAC-LC AudioSpecificConfig of ISO/IEC 14496-3', async () => {
++        const { aacLcConfig } = await import('./main');
++        // oracle: AAC-LC (2), 44.1 kHz (index 4), stereo (2) -> 0x12 0x10; 48 kHz (index 3) -> 0x11 0x90
++        expect(Array.from(aacLcConfig(44100, 2) ?? [])).toEqual([0x12, 0x10]);
++        expect(Array.from(aacLcConfig(48000, 2) ?? [])).toEqual([0x11, 0x90]);
++        expect(aacLcConfig(44000, 2)).toBeUndefined();
++    });
++
++    it('recognises an ADTS header by its syncword', async () => {
++        const { isAdts } = await import('./main');
++        expect(isAdts(new Uint8Array([0xff, 0xf1, 0x50, 0x80, 0, 0, 0]))).toBe(true);
++        expect(isAdts(new Uint8Array([0x21, 0x10, 0x05, 0, 0, 0, 0]))).toBe(false);
++        expect(isAdts(new Uint8Array([0xff, 0xf1]))).toBe(false);
++    });
++});
+diff --git a/web-client/iron-remote-desktop-rdp/src/main.ts b/web-client/iron-remote-desktop-rdp/src/main.ts
+index 563d6304..1fba0a0a 100644
+--- a/web-client/iron-remote-desktop-rdp/src/main.ts
++++ b/web-client/iron-remote-desktop-rdp/src/main.ts
+@@ -98,6 +98,19 @@ export function audioPlayback(callback: (message: unknown) => void): Extension {
+     return new Extension('audio_playback', callback);
+ }
+ 
++/**
++ * With `audioPlayback`: the compressed audio codecs the page decodes with WebCodecs `AudioDecoder`, as codec strings
++ * (`opus`, `mp4a.40.2`) in order of preference; `supportedAudioCodecs()` gives this browser's. When the server offers
++ * them they are taken ahead of PCM, and their packets reach the callback as `encoded` messages, which `AudioPlayer`
++ * plays. Opus takes ~0.1 Mbit/s and AAC ~0.2 where 44.1 kHz stereo PCM takes 1.4.
++ */
++export function audioCodecs(codecs: readonly string[]): Extension {
++    return new Extension('audio_codecs', codecs.join(','));
++}
++
++export { AudioPlayer, AUDIO_CODECS, aacLcConfig, isAdts, supportedAudioCodecs } from './audioPlayer';
++export type { AudioPlaybackMessage, AudioPlayerStats } from './audioPlayer';
++
+ /**
+  * Redirects a camera through the callback described in README.md, Camera.
+  * Start messages name the size and the format the server picked, `'mjpeg'` or `'h264'`; a stop message ends the capture.

@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Azathothas <AjamX101@gmail.com>
+Date: Fri, 11 Dec 2026 15:05:23 +0545
+Subject: [PATCH] feat(web): bound the H.264 replay after a flush; past it,
+ close the decoder (pod-desk C-3)
+
+A flush replays every access unit since the last IDR picture (up to 300, 16 MiB) on the page's
+thread before the late picture comes out, and Windows sends IDR pictures a minute apart or more.
+Past 60 units (one second at 60 fps), or past the history bound, the decoder is now closed
+instead: its pictures fail and the graphics pipeline asks for a redraw (C-2), which brings an IDR
+picture within a round trip, rather than a long replay or a 2 s wait for the pipeline's deadline.
+
+Drop-when: upstream bounds or skips the replay (re-check MAX_HISTORY_UNITS behaviour on rebase).
+---
+ crates/ironrdp-web/src/h264/stream.rs | 113 +++++++++++++++++++++-----
+ 1 file changed, 91 insertions(+), 22 deletions(-)
+
+diff --git a/crates/ironrdp-web/src/h264/stream.rs b/crates/ironrdp-web/src/h264/stream.rs
+index 371fd05e..abb76745 100644
+--- a/crates/ironrdp-web/src/h264/stream.rs
++++ b/crates/ironrdp-web/src/h264/stream.rs
+@@ -20,6 +20,14 @@ pub(crate) const MAX_ACCESS_UNIT_BYTES: usize = 4 << 20;
+ /// Upper bound on the access units kept since the last IDR picture, to decode them again after a flush.
+ const MAX_HISTORY_UNITS: usize = 300;
+ 
++/// Upper bound on the access units a flush replays (pod-desk C-3): one second at 60 frames per second.
++///
++/// A replay decodes every picture since the last IDR picture again, on the page's thread, before the late
++/// one comes out; Windows sends IDR pictures a minute apart or more, so the history is often far longer.
++/// Past this bound the `VideoDecoder` is dropped instead, its pictures fail, and the graphics pipeline asks
++/// the server to redraw, which sends a new IDR picture within a round trip.
++const MAX_REPLAY_UNITS: usize = 60;
++
+ /// Upper bound on the bytes the kept access units hold, counting [`HISTORY_ENTRY_OVERHEAD`] each.
+ const MAX_HISTORY_BYTES: usize = 16 << 20;
+ 
+@@ -420,10 +428,10 @@ impl Stream {
+     /// After a flush WebCodecs needs a key chunk, so the stream since the last IDR picture is given
+     /// again. A flush is not made when the decoder output a picture within [`BUSY_DECODER`] of
+     /// `now`: it is working through its chunks, as when a busy page delays its callbacks, rather
+-    /// than holding one back, and the replay would only add to its work. Nor is it made past the
+-    /// history bound, when no replay is possible and the decoder would wait for the server's next
+-    /// IDR picture, which Windows sends a minute apart or more; a picture held back is left to the
+-    /// graphics pipeline's deadline instead.
++    /// than holding one back, and the replay would only add to its work. Past [`MAX_REPLAY_UNITS`]
++    /// since the last IDR picture, or past the history bound, the `VideoDecoder` is closed instead of
++    /// flushed: its pictures fail, and the graphics pipeline asks the server for a redraw, which brings
++    /// an IDR picture sooner than a long replay or the pipeline's deadline would (pod-desk C-3).
+     /// Returns the pictures that will never come out, on a failure.
+     pub(crate) fn flush(&mut self, sink: &mut dyn Sink, now: MonotonicInstant) -> Vec<u64> {
+         if let Some(replay) = self.replay.as_mut() {
+@@ -436,10 +444,18 @@ impl Stream {
+         let busy = self
+             .last_output_at
+             .is_some_and(|at| now.duration_since(at) < BUSY_DECODER);
+-        if busy || self.history.is_none() {
++        if busy {
+             debug!(busy, "Not flushing the H.264 decoder");
+             return Vec::new();
+         }
++        let replayable = self
++            .history
++            .as_ref()
++            .is_some_and(|history| history.units.len() <= MAX_REPLAY_UNITS);
++        if !replayable {
++            debug!("The H.264 stream since the last IDR picture is too long to replay; closing the decoder");
++            return self.fail(sink, Failure::Corrupt);
++        }
+         self.flush_now(sink)
+     }
+ 
+@@ -1247,29 +1263,82 @@ mod tests {
+         assert_eq!(given, 8);
+     }
+ 
+-    // oracle: mutant replay history kept past its bounds, or a stream past them flushed, which leaves
+-    // it waiting for the server's next IDR picture
+-    #[wasm_bindgen_test]
+-    fn a_stream_past_the_history_bound_is_not_flushed() {
+-        let mut sink = Recorder::default();
++    /// A stream with `units` access units since its IDR picture given, the last one held by the decoder.
++    fn stream_with_history(sink: &mut Recorder, units: u64) -> Stream {
+         let mut stream = Stream::new("avc1.42E01F");
+-        stream.submit(&mut sink, &key(), 0).expect("IDR");
+-        drain(&mut stream, &mut sink);
+-        for number in 1..=300 {
+-            stream.submit(&mut sink, &delta(), number).expect("delta");
+-            drain(&mut stream, &mut sink);
++        stream.submit(sink, &key(), 0).expect("IDR");
++        drain(&mut stream, sink);
++        for number in 1..units - 1 {
++            stream.submit(sink, &delta(), number).expect("delta");
++            drain(&mut stream, sink);
+         }
+-        give_held(&mut stream, &mut sink, 301);
++        give_held(&mut stream, sink, units - 1);
+         sink.requests.clear();
++        stream
++    }
+ 
+-        let flushed = stream.flush(&mut sink, at(1000));
+-        stream.submit(&mut sink, &delta(), 302).expect("queued");
+-        let lost = stream.pump(&mut sink, at(1000));
++    // oracle: pod-desk C-3 - a flush replays at most MAX_REPLAY_UNITS access units; one more and the
++    // decoder is closed instead, so its pictures fail and the pipeline asks for a redraw (an IDR picture)
++    #[wasm_bindgen_test]
++    fn a_stream_up_to_the_replay_bound_is_replayed() {
++        let mut sink = Recorder::default();
++        let units = u64::try_from(MAX_REPLAY_UNITS).expect("small");
++        let mut stream = stream_with_history(&mut sink, units);
++        let generation = stream.decoder_generation();
++
++        let lost = stream.flush(&mut sink, at(1000));
++        stream
++            .submit(&mut sink, &delta(), units)
++            .expect("delta after the flush");
++        drain(&mut stream, &mut sink);
+ 
+-        assert!(flushed.is_empty());
+         assert!(lost.is_empty());
+-        assert_eq!(sink.requests, ["delta 302"]);
+-        assert!(stream.submit(&mut sink, &delta(), 303).is_ok());
++        assert_eq!(stream.decoder_generation(), generation);
++        assert_eq!(sink.requests.first().map(String::as_str), Some("flush"));
++        assert_eq!(
++            sink.requests.len(),
++            1 + MAX_REPLAY_UNITS + 1,
++            "flush, the replay, the live delta"
++        );
++    }
++
++    // oracle: pod-desk C-3 (see above); mutant a long history replayed, or the decoder left waiting
++    // for the server's next IDR picture
++    #[wasm_bindgen_test]
++    fn a_stream_past_the_replay_bound_closes_the_decoder() {
++        let mut sink = Recorder::default();
++        let units = u64::try_from(MAX_REPLAY_UNITS + 1).expect("small");
++        let mut stream = stream_with_history(&mut sink, units);
++        let generation = stream.decoder_generation();
++
++        stream.flush(&mut sink, at(1000));
++
++        assert_eq!(sink.requests, ["close"]);
++        assert_ne!(stream.decoder_generation(), generation, "the held picture fails");
++        sink.requests.clear();
++        stream
++            .submit(&mut sink, &key(), units)
++            .expect("the IDR picture the redraw brings");
++        stream.pump(&mut sink, at(1000));
++        assert!(
++            sink.requests
++                .first()
++                .is_some_and(|request| request.starts_with("open ")),
++            "{:?}",
++            sink.requests
++        );
++    }
++
++    // oracle: mutant replay history kept past its bounds
++    #[wasm_bindgen_test]
++    fn a_stream_past_the_history_bound_closes_the_decoder_on_flush() {
++        let mut sink = Recorder::default();
++        let mut stream = stream_with_history(&mut sink, 302);
++        assert!(stream.history.is_none(), "past MAX_HISTORY_UNITS");
++
++        stream.flush(&mut sink, at(1000));
++
++        assert_eq!(sink.requests, ["close"]);
+     }
+ 
+     /// A decoder that output a picture lately is working through its chunks, as when a busy page

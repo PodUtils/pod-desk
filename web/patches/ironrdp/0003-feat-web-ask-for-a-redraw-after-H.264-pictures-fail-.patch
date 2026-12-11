@@ -1,0 +1,276 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Azathothas <AjamX101@gmail.com>
+Date: Fri, 11 Dec 2026 15:03:36 +0545
+Subject: [PATCH] feat(web): ask for a redraw after H.264 pictures fail or are
+ given up (pod-desk C-2)
+
+When the graphics pipeline gives pending pictures up (decode deadline, or the held commands past
+their budget), or a picture fails, its decoder waits for the next IDR picture, which Windows sends
+a minute apart or more: the parts those pictures painted stay frozen. The pipeline now records it
+(GraphicsPipelineClient::take_redraw_request) and the web session asks the server to redraw
+(Suppress Output toggle, else Refresh Rect), at once and then at most once a second.
+
+Drop-when: upstream asks for a redraw or IDR after a give-up (Devolutions/IronRDP#2704).
+---
+ crates/ironrdp-egfx/src/client/mod.rs         | 19 +++++
+ .../tests/egfx/async_decode.rs                | 69 +++++++++++++++++++
+ crates/ironrdp-web/src/session.rs             | 69 ++++++++++++++++++-
+ 3 files changed, 155 insertions(+), 2 deletions(-)
+
+diff --git a/crates/ironrdp-egfx/src/client/mod.rs b/crates/ironrdp-egfx/src/client/mod.rs
+index ae9c2227..978b35ac 100644
+--- a/crates/ironrdp-egfx/src/client/mod.rs
++++ b/crates/ironrdp-egfx/src/client/mod.rs
+@@ -490,6 +490,8 @@ pub struct GraphicsPipelineClient {
+     rfx_tiles: RfxTileDecoder,
+     /// Lifetime decode failures, used to throttle diagnostics.
+     dropped_updates: u64,
++    /// Pictures were given up since [`Self::take_redraw_request`] last ran (pod-desk C-2).
++    redraw_requested: bool,
+ 
+     decompressor: zgfx::Decompressor,
+     decompressed_buffer: Vec<u8>,
+@@ -541,6 +543,7 @@ impl GraphicsPipelineClient {
+             rfx_decoder: RfxMessageDecoder::new(),
+             rfx_tiles: RfxTileDecoder::new(),
+             dropped_updates: 0,
++            redraw_requested: false,
+             decompressor: zgfx::Decompressor::new(),
+             decompressed_buffer: Vec::new(),
+             state: ClientState::WaitingForConfirm,
+@@ -704,6 +707,17 @@ impl GraphicsPipelineClient {
+         self.dropped_updates
+     }
+ 
++    /// Whether pictures were given up since the last call, which clears it.
++    ///
++    /// A decoder whose pending pictures failed or were given up ([`DecodeTimeouts::give_up_after`], or
++    /// the held commands past their budget) waits for the server's next IDR picture, and the parts of the output
++    /// those pictures painted stay stale until it comes; Windows sends one a minute apart or more. The
++    /// caller asks the server to redraw (a Suppress Output toggle or Refresh Rect, MS-RDPBCGR 2.2.11.2
++    /// and 2.2.11.3), which makes it send a new IDR picture.
++    pub fn take_redraw_request(&mut self) -> bool {
++        core::mem::take(&mut self.redraw_requested)
++    }
++
+     /// Take the output-buffer regions that changed in completed frames.
+     ///
+     /// The client-side compositor applies every surface command (`WireToSurface1`
+@@ -825,6 +839,9 @@ impl GraphicsPipelineClient {
+ 
+     /// Ends the pending pictures of `decoders` with an error and has those decoders discard them.
+     fn give_up(&mut self, decoders: &BTreeSet<DecoderKey>, reason: &str) {
++        if !decoders.is_empty() {
++            self.redraw_requested = true;
++        }
+         self.held.resolve_pending(decoders, reason);
+         for &key in decoders {
+             if let Some(decoder) = self.held_picture_decoder(key) {
+@@ -899,6 +916,8 @@ impl GraphicsPipelineClient {
+             HeldUpdate::Avc444(views) => (views.codec_id, self.paint_avc444(picture.surface_id, &views, frames)),
+         };
+         if let Err(error) = result {
++            // The decoder of a picture that failed waits for an IDR picture too (pod-desk C-2).
++            self.redraw_requested = true;
+             self.drop_update(codec_id, picture.surface_id, 0, &error);
+         }
+     }
+diff --git a/crates/ironrdp-testsuite-core/tests/egfx/async_decode.rs b/crates/ironrdp-testsuite-core/tests/egfx/async_decode.rs
+index b16b2cf3..22f258ac 100644
+--- a/crates/ironrdp-testsuite-core/tests/egfx/async_decode.rs
++++ b/crates/ironrdp-testsuite-core/tests/egfx/async_decode.rs
+@@ -914,3 +914,72 @@ fn large_pictures_returned_on_other_surfaces_give_up_the_pending_one() {
+     assert!(log.take().contains(&"discard@1".to_owned()));
+     assert_eq!(client.dropped_updates(), 1);
+ }
++
++/// Pictures given up at the deadline ask the caller for a redraw, once, so the decoder that now waits
++/// for an IDR picture gets one instead of the server's next periodic one (pod-desk C-2).
++// oracle: mutant no redraw request after a give-up, or one that never clears
++#[test]
++fn pictures_given_up_at_the_deadline_ask_for_a_redraw_once() {
++    let log = Log::default();
++    let mut client = active_client(&log, Box::new(SilentDecoder(log.clone())));
++
++    send(&mut client, &[start_frame(1), avc420(1), end_frame(1)]);
++    poll(&mut client, at(0));
++    assert!(!client.take_redraw_request(), "nothing given up yet");
++    poll(&mut client, at(0) + GIVE_UP_AFTER);
++
++    assert!(client.take_redraw_request());
++    assert!(!client.take_redraw_request(), "the request clears once taken");
++}
++
++/// Pictures given up because the held commands passed their budget ask for a redraw too (pod-desk C-2).
++// oracle: mutant redraw asked only on the deadline path
++#[test]
++fn pictures_given_up_past_the_budget_ask_for_a_redraw() {
++    let log = Log::default();
++    let mut client = active_client(&log, Box::new(SilentDecoder(log.clone())));
++
++    for frame_id in 0..17 {
++        send(
++            &mut client,
++            &[
++                start_frame(frame_id),
++                avc420(u8::try_from(frame_id).unwrap()),
++                end_frame(frame_id),
++            ],
++        );
++    }
++
++    assert!(client.take_redraw_request());
++}
++
++/// Pictures the decoder returns ask for no redraw (pod-desk C-2).
++// oracle: mutant redraw asked on every decoded picture
++#[test]
++fn decoded_pictures_ask_for_no_redraw() {
++    let log = Log::default();
++    let decoder = AsyncDecoder::new(&log);
++    let mut client = active_client(&log, Box::new(decoder.clone()));
++
++    send(&mut client, &[start_frame(1), avc420(1), end_frame(1)]);
++    decoder.finish_next();
++    let acks = poll(&mut client, at(0));
++
++    assert_eq!(acks, vec![1]);
++    assert!(!client.take_redraw_request());
++}
++
++/// A picture the decoder failed asks for a redraw, since its decoder waits for an IDR picture (pod-desk C-2).
++// oracle: mutant redraw asked only for given-up pictures
++#[test]
++fn a_failed_picture_asks_for_a_redraw() {
++    let log = Log::default();
++    let decoder = AsyncDecoder::new(&log);
++    let mut client = active_client(&log, Box::new(decoder.clone()));
++
++    send(&mut client, &[start_frame(1), avc420(1), end_frame(1)]);
++    decoder.fail_next();
++    poll(&mut client, at(0));
++
++    assert!(client.take_redraw_request());
++}
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index b8419969..216afc3c 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -45,7 +45,7 @@ use ironrdp::rdpdr::{Rdpdr, RdpdrPrinter};
+ use ironrdp::rdpsnd::client::{NoopRdpsndBackend, Rdpsnd};
+ use ironrdp::session::image::DecodedImage;
+ use ironrdp::session::{ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason};
+-use ironrdp_core::WriteBuf;
++use ironrdp_core::{MonotonicInstant, WriteBuf};
+ use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
+ use ironrdp_egfx::decode::H264Decoder;
+ use ironrdp_egfx::pdu::CapabilitySet;
+@@ -62,6 +62,10 @@ const DEFAULT_WIDTH: u16 = 1280;
+ const DEFAULT_HEIGHT: u16 = 720;
+ const DECODE_POLL_INTERVAL_MS: u32 = 25;
+ 
++/// Least time between two redraws asked for because H.264 pictures were given up (pod-desk C-2), so a
++/// browser that keeps falling behind does not make the server send an IDR picture on every frame.
++const GIVEN_UP_REDRAW_INTERVAL: Duration = Duration::from_millis(1_000);
++
+ #[derive(Clone, Copy)]
+ struct SecurityConfig {
+     enable_credssp: bool,
+@@ -1381,6 +1385,9 @@ impl iron_remote_desktop::Session for Session {
+         let activation_factory = connection_result.activation_factory;
+ 
+         let mut suppress_output_support = connection_result.suppress_output_support;
++        let refresh_rect_support = connection_result.refresh_rect_support;
++        // pod-desk C-2: a redraw asked for after given-up pictures, and when the last one was sent.
++        let mut redraw = GivenUpRedraw::default();
+         let window_support_level = connection_result.window_support_level;
+ 
+         let mut active_stage = ActiveStageBuilder {
+@@ -1435,7 +1442,7 @@ impl iron_remote_desktop::Session for Session {
+             .fuse();
+             futures_util::pin_mut!(decode_tick);
+ 
+-            let outputs = select! {
++            let mut outputs = select! {
+                 frame = framed.read_pdu().fuse() => {
+                     let (action, payload) = frame.context("read frame")?;
+                     trace!(?action, frame_length = payload.len(), "Frame received");
+@@ -1749,6 +1756,21 @@ impl iron_remote_desktop::Session for Session {
+             // Check dynamic resize against an EGFX-capable server when changing this loop.
+             sync_canvas(&mut gui, &image, &mut framebuffer_size)?;
+ 
++            let given_up = active_stage
++                .get_dvc_mut::<GraphicsPipelineClient>()
++                .is_some_and(|mut gfx| gfx.processor_mut().take_redraw_request());
++            if redraw.due(given_up, crate::h264::now()) {
++                debug!("H.264 pictures were given up; asking the server to redraw");
++                for frame in active_stage.request_full_redraw(
++                    image.width(),
++                    image.height(),
++                    refresh_rect_support,
++                    suppress_output_support,
++                )? {
++                    outputs.push(ActiveStageOutput::ResponseFrame(frame));
++                }
++            }
++
+             for out in outputs {
+                 match out {
+                     ActiveStageOutput::ResponseFrame(frame) => {
+@@ -2709,6 +2731,30 @@ fn macos_major_version_from_user_agent(user_agent: &str) -> Option<u32> {
+         .and_then(|major| major.parse().ok())
+ }
+ 
++/// When to ask the server for a redraw after the graphics pipeline gave H.264 pictures up (pod-desk C-2):
++/// at once, then at most every [`GIVEN_UP_REDRAW_INTERVAL`]; a request inside the interval waits for it.
++#[derive(Debug, Default)]
++struct GivenUpRedraw {
++    pending: bool,
++    last: Option<MonotonicInstant>,
++}
++
++impl GivenUpRedraw {
++    /// Records whether pictures were `given_up` and returns whether to ask for a redraw `now`.
++    fn due(&mut self, given_up: bool, now: MonotonicInstant) -> bool {
++        self.pending |= given_up;
++        let ready = self
++            .last
++            .is_none_or(|last| GIVEN_UP_REDRAW_INTERVAL <= now.duration_since(last));
++        if self.pending && ready {
++            self.pending = false;
++            self.last = Some(now);
++            return true;
++        }
++        false
++    }
++}
++
+ struct NoopGraphicsPipelineHandler;
+ impl GraphicsPipelineHandler for NoopGraphicsPipelineHandler {}
+ 
+@@ -3511,6 +3557,25 @@ mod tests {
+         );
+     }
+ 
++    // oracle: pod-desk C-2 - a redraw is asked for at once after given-up pictures, then at most once
++    // per GIVEN_UP_REDRAW_INTERVAL, and a request inside the interval is kept, not lost
++    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
++    #[cfg_attr(not(target_arch = "wasm32"), test)]
++    fn given_up_redraw_is_asked_at_once_then_rate_limited() {
++        let at = MonotonicInstant::from_millis;
++        let mut redraw = GivenUpRedraw::default();
++        assert!(!redraw.due(false, at(0)), "nothing given up");
++        assert!(redraw.due(true, at(10)));
++        assert!(!redraw.due(false, at(20)));
++        assert!(!redraw.due(true, at(500)), "inside the interval");
++        assert!(!redraw.due(false, at(1_009)));
++        assert!(
++            redraw.due(false, at(1_010)),
++            "the kept request goes out when the interval ends"
++        );
++        assert!(!redraw.due(false, at(5_000)));
++    }
++
+     // Test helpers
+     fn create_test_input_channel() -> (
+         mpsc::UnboundedSender<RdpInputEvent>,

@@ -1,0 +1,14 @@
+# Owner: B1f.
+[package]
+name = "desk-localapi"
+description = "tailscaled LocalAPI client: whois, status (road), CapMap; Unix socket (Linux), named pipe (Windows)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,4 @@
+# Same as IronRDP's (the server crates are built from upstream at IRONRDP-COMMIT).
+[toolchain]
+channel = "1.94.1"
+components = ["rustfmt", "clippy"]

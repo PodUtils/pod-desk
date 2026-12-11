@@ -1,0 +1,14 @@
+# Owner: B1f.
+[package]
+name = "desk-relay"
+description = "pod-desk relay: Access JWT forwarding, Worker ticket client, page server, splice, header stripping"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

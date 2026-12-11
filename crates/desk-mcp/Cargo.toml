@@ -1,0 +1,14 @@
+# Owner: B1f.
+[package]
+name = "desk-mcp"
+description = "pod-desk mcp --stdio: per-machine MCP tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

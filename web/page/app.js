@@ -1,0 +1,183 @@
+// pod-desk web client: IronRDP (WASM) + WebCodecs H.264, straight to this host's pod-desk server.
+// No login form: the server knows the Tailscale user (tailscale serve headers) and hands out a
+// single-use ticket, which travels as the RDCleanPath proxy token. Reconnects by itself, so a
+// reload or a browser crash just reattaches to the same running desktop.
+// ?engine=upstream|pwthin  ?hidpi=1  ?size=WxH  ?log=DEBUG  ?noauto=1
+
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const engine = params.get('engine') || 'upstream';
+
+// ---- instrumentation (read by the measurement driver) ----
+const stats = (window.h264stats = {
+    state: 'idle', error: null, engine, codecs: [], decoderErrors: 0, chunks: 0, chunkBytes: 0, keyChunks: 0,
+    frames: 0, frameTimes: [], wsBytes: 0, wsMessages: 0, audioWaves: 0, audioBytes: 0, audioFormat: null,
+    connects: 0, connectedAt: null, firstFrameMs: null, desktop: null,
+});
+if (window.VideoDecoder) {
+    const Native = window.VideoDecoder;
+    window.VideoDecoder = class extends Native {
+        constructor(init) {
+            const output = init.output;
+            const error = init.error;
+            super({
+                ...init,
+                output: (frame) => {
+                    stats.frames++;
+                    const t = performance.now();
+                    stats.frameTimes.push(t);
+                    if (stats.frameTimes.length > 4000) stats.frameTimes.splice(0, 2000);
+                    if (stats.firstFrameMs === null && stats.connectStart) stats.firstFrameMs = t - stats.connectStart;
+                    output(frame);
+                },
+                error: (e) => { stats.decoderErrors++; error(e); },
+            });
+        }
+        configure(config) { stats.codecs.push(config.codec); return super.configure(config); }
+        decode(chunk) { stats.chunks++; stats.chunkBytes += chunk.byteLength; if (chunk.type === 'key') stats.keyChunks++; return super.decode(chunk); }
+    };
+    window.VideoDecoder.isConfigSupported = Native.isConfigSupported.bind(Native);
+}
+{
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+        constructor(...args) {
+            super(...args);
+            this.addEventListener('message', (e) => { stats.wsMessages++; const d = e.data; stats.wsBytes += d.byteLength ?? d.size ?? 0; });
+        }
+    };
+}
+
+// ---- audio (RDPSND PCM -> Web Audio) ----
+let audioCtx = null;
+let audioNext = 0;
+function onAudio(msg) {
+    if (msg.type !== 'wave') { if (msg.type === 'close') audioNext = 0; return; }
+    stats.audioWaves++; stats.audioBytes += msg.data.byteLength; stats.audioFormat = `${msg.sampleRate} Hz x${msg.channels}`;
+    if (!audioCtx) return;
+    const { sampleRate, channels, data } = msg;
+    const pcm = new Int16Array(data.buffer, data.byteOffset, data.byteLength >> 1);
+    const frames = Math.floor(pcm.length / channels);
+    if (!frames) return;
+    const buf = audioCtx.createBuffer(channels, frames, sampleRate);
+    for (let c = 0; c < channels; c++) { const out = buf.getChannelData(c); for (let i = 0; i < frames; i++) out[i] = pcm[i * channels + c] / 32768; }
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf; src.connect(audioCtx.destination);
+    const now = audioCtx.currentTime;
+    if (audioNext < now + 0.02 || audioNext > now + 0.5) audioNext = now + 0.06;
+    src.start(audioNext); audioNext += buf.duration;
+}
+// Browsers start audio only after a user gesture: the first click or key resumes it.
+function armAudio() {
+    const go = () => {
+        if (!audioCtx) audioCtx = new AudioContext({ latencyHint: 'interactive' });
+        audioCtx.resume().catch(() => {});
+    };
+    window.addEventListener('pointerdown', go, { once: true, capture: true });
+    window.addEventListener('keydown', go, { once: true, capture: true });
+}
+armAudio();
+
+function setStatus(t) { $('status').textContent = t; $('status').style.display = t ? '' : 'none'; }
+function desktopSize() {
+    const s = params.get('size');
+    if (s) { const [w, h] = s.split('x').map(Number); return { width: w, height: h }; }
+    const dpr = params.get('hidpi') === '1' ? window.devicePixelRatio || 1 : 1;
+    let w = Math.round(window.innerWidth * dpr), h = Math.round(window.innerHeight * dpr);
+    return { width: Math.min(Math.max(w - (w % 2), 640), 3840), height: Math.min(Math.max(h - (h % 2), 480), 2160) };
+}
+function describe(err) {
+    if (err && typeof err.backtrace === 'function') { try { return `${err.kind?.()}: ${err.backtrace()}`; } catch { /* */ } }
+    return String(err?.message ?? err);
+}
+
+let ui = null;
+let rdp = null;
+async function loadEngine() {
+    const base = new URL(`./${engine}/`, import.meta.url);
+    await import(new URL('iron-remote-desktop.js', base).href);
+    rdp = await import(new URL('iron-remote-desktop-rdp.js', base).href);
+    if (typeof rdp.init === 'function') await rdp.init(params.get('log') || 'WARN');
+}
+
+async function connectOnce() {
+    const r = await fetch('./api/ticket', { method: 'POST' });
+    if (!r.ok) throw new Error(`ticket: HTTP ${r.status} ${await r.text()}`);
+    const { ticket, user } = await r.json();
+    $('who').textContent = user;
+    stats.connectStart = performance.now(); stats.firstFrameMs = null;
+
+    const el = document.createElement('iron-remote-desktop');
+    el.setAttribute('scale', 'fit');
+    el.setAttribute('flexcenter', 'true');
+    el.style.cssText = 'display:block;width:100%;height:100%';
+    const ready = new Promise((resolve) => el.addEventListener('ready', (e) => resolve(e.detail?.irgUserInteraction ?? e.detail), { once: true }));
+    el.module = rdp.Backend;
+    $('screen').replaceChildren(el);
+    ui = await ready;
+
+    const size = desktopSize();
+    stats.desktop = size;
+    const ws = new URL('./rdp', location.href);
+    ws.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const b = ui.configBuilder()
+        .withDestination('desktop')
+        .withProxyAddress(ws.href)
+        .withAuthToken(ticket)
+        .withDesktopSize(size)
+        .withExtension(rdp.credentialsCallback(() => ({ username: user, password: 'ticket' })))
+        .withExtension(rdp.displayControl(true));
+    if (rdp.gfxH264) b.withExtension(rdp.gfxH264(true));
+    if (rdp.audioPlayback) b.withExtension(rdp.audioPlayback(onAudio));
+    const session = await ui.connect(b.build());
+    stats.state = 'connected'; stats.connects++; stats.connectedAt = Date.now();
+    setStatus('');
+    ui.setVisibility(true);
+    try { ui.setEnableClipboard?.(true); ui.setEnableAutoClipboard?.(true); } catch { /* */ }
+    const end = await session.run();
+    return end.reason?.() ?? 'ended';
+}
+
+async function loop() {
+    setStatus('Loading the RDP engine…');
+    await loadEngine();
+    for (;;) {
+        stats.state = 'connecting';
+        setStatus('Connecting…');
+        try {
+            const why = await connectOnce();
+            stats.state = 'ended';
+            setStatus(`Session ended (${why}). Reconnecting…`);
+        } catch (err) {
+            stats.state = 'error'; stats.error = describe(err);
+            setStatus(`Error: ${stats.error}\nRetrying…`);
+            console.error(err);
+        }
+        ui = null;
+        if (params.get('noauto') === '1') return;
+        await new Promise((r) => setTimeout(r, 1500));
+    }
+}
+
+$('btnPaste').onclick = () => ui?.sendClipboardData?.().catch((e) => setStatus(`Paste: ${describe(e)}`));
+$('btnFull').onclick = () => document.documentElement.requestFullscreen?.();
+$('btnReconnect').onclick = () => ui?.shutdown();
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { if (ui && !params.get('size')) { const s = desktopSize(); ui.resize(s.width, s.height); } }, 400);
+});
+
+let last = { t: performance.now(), frames: 0, ws: 0 };
+setInterval(() => {
+    const t = performance.now(), dt = (t - last.t) / 1000;
+    const fps = (stats.frames - last.frames) / dt, kbps = ((stats.wsBytes - last.ws) * 8) / 1000 / dt;
+    last = { t, frames: stats.frames, ws: stats.wsBytes };
+    stats.fpsNow = fps; stats.kbpsNow = kbps;
+    if (stats.state === 'connected') {
+        const codec = stats.codecs.length ? stats.codecs[stats.codecs.length - 1] : 'no H.264 yet';
+        $('stats').textContent = `${codec} | ${fps.toFixed(0)} fps | ${(kbps / 1000).toFixed(1)} Mbit/s${stats.audioFormat ? ' | ' + stats.audioFormat : ''}`;
+    }
+}, 1000);
+
+loop();

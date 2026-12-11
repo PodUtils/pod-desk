@@ -1,0 +1,23 @@
+# The pod-desk release build container (spec §3.3): Ubuntu 22.04, so the Linux artefact's glibc
+# baseline is 2.35 (runs on Ubuntu 22.04, Debian 13, Colab). Built and run on the Linux test bed by
+# deploy/build/build.sh; never on fleet hosts.
+FROM ubuntu:22.04
+
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential pkg-config nasm ca-certificates curl git xz-utils file \
+    && rm -rf /var/lib/apt/lists/*
+
+# rustup, pinned to the workspace toolchain (rust-toolchain.toml). The build user's uid/gid match the
+# bed user that owns the mounted source and cache, so nothing in the bind mounts ends up root-owned.
+ARG RUST_TOOLCHAIN=1.94.1
+ARG UID=1000
+ARG GID=1000
+RUN groupadd -g ${GID} build && useradd -m -u ${UID} -g ${GID} build
+USER build
+ENV PATH=/home/build/.cargo/bin:$PATH CARGO_HOME=/home/build/.cargo RUSTUP_HOME=/home/build/.rustup
+RUN curl -sSf https://sh.rustup.rs -o /tmp/rustup.sh \
+    && sh /tmp/rustup.sh -y --profile minimal --default-toolchain ${RUST_TOOLCHAIN} -c rustfmt -c clippy \
+    && rm /tmp/rustup.sh \
+    && rustc --version
+WORKDIR /src

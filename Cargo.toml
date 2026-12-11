@@ -1,0 +1,64 @@
+# pod-desk workspace (owner: B1f). Other builders hand their dependencies as text in their own area
+# (e.g. crates/desk-session/DEPS.txt); B1f adds them here.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/PodUtils/pod-desk"
+publish = false
+
+[workspace.dependencies]
+# Upstream IronRDP server crates, unpatched, at the commit in IRONRDP-COMMIT (keep the two in step;
+# deploy/build/check-ironrdp-commit.sh fails when they differ).
+ironrdp-server = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff", default-features = false, features = ["egfx", "helper", "rustls-ring", "rayon"] }
+ironrdp-egfx = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
+ironrdp-rdcleanpath = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
+ironrdp-cliprdr = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
+ironrdp-rdpsnd = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
+ironrdp-dvc = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
+ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
+ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
+ironrdp-displaycontrol = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
+ironrdp-core = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
+
+openh264-sys2 = "=0.9.10"
+openh264 = { version = "0.9", default-features = false, features = ["source"] }
+yuv = "0.8"
+x11rb = { version = "0.13", features = ["shm", "damage", "xtest", "xfixes", "randr"] }
+
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["fs"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+rand = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+base64 = "0.22"
+
+desk-front = { path = "crates/desk-front" }
+desk-session = { path = "crates/desk-session" }
+desk-rdcleanpath = { path = "crates/desk-rdcleanpath" }
+desk-term = { path = "crates/desk-term" }
+desk-relay = { path = "crates/desk-relay" }
+desk-mcp = { path = "crates/desk-mcp" }
+desk-localapi = { path = "crates/desk-localapi" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"

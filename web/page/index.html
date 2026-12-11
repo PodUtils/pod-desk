@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pod-desk</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1e1e1e; color: #ddd; font: 13px system-ui, sans-serif; overflow: hidden; }
+  #screen { position: fixed; inset: 0; }
+  #bar { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 10; display: flex; gap: 6px; align-items: center;
+         padding: 2px 8px; background: rgba(0,0,0,.65); border-radius: 0 0 6px 6px; opacity: .25; transition: opacity .2s; }
+  #bar:hover { opacity: 1; }
+  #bar button { padding: 2px 8px; font-size: 12px; border: 0; border-radius: 4px; background: #3a7bd5; color: #fff; cursor: pointer; }
+  #stats { color: #9c9; white-space: nowrap; }
+  #status { position: fixed; top: 40%; width: 100%; text-align: center; color: #fc6; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span id="who"></span>
+  <button id="btnPaste" title="Send this browser's clipboard to the desktop (then Ctrl+V there)">Paste</button>
+  <button id="btnFull">Fullscreen</button>
+  <button id="btnReconnect">Reconnect</button>
+  <span id="stats"></span>
+</div>
+<div id="screen"></div>
+<div id="status">Connecting…</div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

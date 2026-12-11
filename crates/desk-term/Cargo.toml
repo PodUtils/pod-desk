@@ -1,0 +1,14 @@
+# Owner: B1f (except *_windows.rs: B1w).
+[package]
+name = "desk-term"
+description = "pod-desk terminal: PTY + tmux attach (Linux), ConPTY as agent (Windows), control frames, resize"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

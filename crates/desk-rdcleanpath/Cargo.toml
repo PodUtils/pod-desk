@@ -1,0 +1,14 @@
+# Owner: B1w.
+[package]
+name = "desk-rdcleanpath"
+description = "RDCleanPath acceptor (server is the gateway) and proxy (Windows -> 127.0.0.1:3389)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,14 @@
+# Owner: B1f.
+[package]
+name = "desk-front"
+description = "pod-desk front: serve socket, identity (headers + whois + CapMap), origin checks, tickets, tabs, routing, relay lane"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

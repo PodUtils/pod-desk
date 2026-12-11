@@ -15,8 +15,9 @@
 #                                 minted through the API (tailnet 1: .env/tailscale-api.txt; tailnet 2:
 #                                 .env/tailscale-2-api.txt), read in place, passed on stdin. SOCKS5 on
 #                                 127.0.0.1:1055 and HTTP proxy on 127.0.0.1:1056 inside the namespace.
-#                                 --host: on the bed itself (no netns, no netem), proxies on 1065/1066, beside a
-#                                 bench node; --tag: a tagged node instead (V1b(b)'s shared machine).
+#                                 --tag: a tagged node instead; --host (tagged only): on the bed itself, with no
+#                                 proxies at all (V1b(b)'s shared machine). Untagged nodes and every proxy live only
+#                                 in the netns, whose loopback only root can enter.
 #   bed-linux.sh node-down NAME   logout (an ephemeral node is deleted at once), stop it, delete through the API
 #   bed-linux.sh sweep [--tailnet N]  deletes leftover nodes named ra-bench-* (also done by node-up)
 #   bed-linux.sh run [--lock] [--tailnet N] [--profile P] -- CMD...
@@ -103,10 +104,12 @@ case $cmd in
   up)
     mkdir -p "$d"; chmod 0700 "$d"
     (umask 077; cat > "$d/key")
-    pre=(ip netns exec "$ns"); [ "$ns" = - ] && pre=()
+    # Proxies only inside a network namespace: its loopback is reachable only by root (who enters the
+    # namespace), never by other users, containers or the bed'"'"'s own network. A node on the host gets none.
+    if [ "$ns" = - ]; then pre=(); px=()
+    else pre=(ip netns exec "$ns"); px=(--socks5-server="127.0.0.1:$sport" --outbound-http-proxy-listen="127.0.0.1:$hport"); fi
     "${pre[@]}" setsid -f tailscaled --tun=userspace-networking --state=mem: --statedir="$d" \
-      --socket="$d/tailscaled.sock" --port=0 --socks5-server="127.0.0.1:$sport" \
-      --outbound-http-proxy-listen="127.0.0.1:$hport" >"$d/tailscaled.log" 2>&1 </dev/null
+      --socket="$d/tailscaled.sock" --port=0 "${px[@]}" >"$d/tailscaled.log" 2>&1 </dev/null
     for _ in $(seq 50); do [ -S "$d/tailscaled.sock" ] && break; sleep 0.2; done
     rc=0
     tailscale --socket="$d/tailscaled.sock" up --auth-key="file:$d/key" --hostname="$name" \
@@ -200,13 +203,15 @@ cmd_node_up() {
     case $1 in
       --tailnet) tn=$2; shift 2 ;;
       --tag) tags=$(jq -cn --arg t "$2" '[$t]'); shift 2 ;;
-      --host) where=-; ports='1065 1066'; shift ;;   # no netns, no netem: a second node beside the bench's
-      --ports) ports=$2; shift 2 ;;                  # "SOCKS HTTP" (with --host)
+      --host) where=-; shift ;;                      # on the host: no proxies (tagged nodes only)
+      --ports) shift 2 ;;                            # (ignored: kept for old callers)
       *) name=$1; shift ;;
     esac
   done
   [ -n "$name" ] || name=ra-bench-$(date -u +%m%d%H%M%S)-t$tn
   [[ $name =~ ^ra-bench-[a-z0-9-]+$ ]] || die "node names are ra-bench-[a-z0-9-]+"
+  # An untagged node is an admin's device that carries the console grant: it lives only in the netns.
+  [ "$where" = - ] && [ "$tags" = '[]' ] && die "--host is for tagged nodes only (an untagged node holds the console grant)"
   cmd_sweep --tailnet "$tn" >&2
   local body key
   body=$(jq -n --arg d "$name" --argjson t "$tags" '{capabilities: {devices: {create: {reusable: false, ephemeral: true, preauthorized: true, tags: $t}}}, expirySeconds: (env.RA_KEY_TTL // "10800" | tonumber), description: ("pod-desk bench " + $d)}')
@@ -275,6 +280,14 @@ cmd_run() {
   on_in "export RA_LOCK_HELD=$lock RA_NODE=$name RA_NODE_IP=$ip RA_NETNS=$NS RA_SOCKS=socks5://127.0.0.1:1055 RA_HTTP_PROXY=http://127.0.0.1:1056 RA_TS_SOCKET=/run/ra-bench/$name/tailscaled.sock; timeout ${RA_RUN_TIMEOUT:-1500} $q"
 }
 
+# lock-run -- CMD: run a PC-side command while holding the bed's bench lock (it uses the netns slot).
+cmd_lock_run() {
+  [ "${1:-}" = -- ] && shift
+  [ $# -gt 0 ] || die "lock-run: no command"
+  lock_bench; trap 'release_bench' EXIT
+  "$@"
+}
+
 cmd_status() {
   on 'ip netns list | grep -w rabench || echo "no rabench"; ls /run/ra-bench 2>/dev/null; tc qdisc show dev rb-h 2>/dev/null; systemctl list-timers --all --no-pager | grep ra-rollback || true; id agent 2>/dev/null'
 }
@@ -289,6 +302,7 @@ case $cmd in
   node-down) cmd_node_down "$@" ;;
   sweep) cmd_sweep "$@" ;;
   run) cmd_run "$@" ;;
+  lock-run) cmd_lock_run "$@" ;;
   status) cmd_status ;;
   *) sed -n '2,30p' "$0"; exit 2 ;;
 esac

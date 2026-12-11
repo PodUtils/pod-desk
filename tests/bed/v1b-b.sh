@@ -1,5 +1,6 @@
 #!/bin/bash
-# V1b(b) (spec §13.1), run on the PC: a sharee's login and CapMap, the sharee's MagicDNS name for the shared
+# V1b(b) (spec §13.1), run on the PC under the bench lock (the sharee node takes the netns slot):
+#   deploy/build/bed-linux.sh lock-run -- bash tests/bed/v1b-b.sh a sharee's login and CapMap, the sharee's MagicDNS name for the shared
 # machine and its certificate, from a test node on the second tailnet.
 #   1. a tagged (tag:ephemeral-worker-containers), ephemeral "shared machine" node on tailnet 1, on the bed
 #      (userspace tailscaled, no netns), serving a header echo (tests/bed/v1b-echo.py) with
@@ -51,7 +52,7 @@ cleanup() {
 trap cleanup EXIT
 
 say "V1b(b): shared node $SHARE (tailnet 1, tag:ephemeral-worker-containers), sharee node $SHAREE (tailnet 2)"
-line=$("$BL" node-up --tailnet 1 --tag tag:ephemeral-worker-containers --host --ports "1075 1076" "$SHARE") || exit 1
+line=$("$BL" node-up --tailnet 1 --tag tag:ephemeral-worker-containers --host "$SHARE") || exit 1
 IP1=$(cut -f2 <<<"$line")
 on "sudo install -d -m 0700 /run/ra-v1b2 && sudo setsid -f python3 \$HOME/ra-b1f/v1b-echo.py /run/ra-v1b2/echo.sock && sleep 1 &&
     sudo tailscale --socket=/run/ra-bench/$SHARE/tailscaled.sock serve --bg --https=443 --accept-app-caps ajam.dev/cap/console unix:/run/ra-v1b2/echo.sock >/dev/null &&
@@ -70,7 +71,7 @@ acc=$(api 2 POST "$API/device-invites/-/accept" "$(jq -cn --arg u "$URL" '{invit
 say "accept with the tailnet-2 API key: $(jq -c '{device: (.device // {} | {name, fqdn}), sharer: (if .sharer then "<operator>" else null end), message}' <<<"$acc" 2>/dev/null || echo 'unparsed reply')"
 INVITE_ID=''   # an accepted invite is spent; the share ends with the node
 
-line=$("$BL" node-up --tailnet 2 --host --ports "1065 1066" "$SHAREE") || exit 1
+line=$("$BL" node-up --tailnet 2 "$SHAREE") || exit 1   # in the netns slot (run this under `bed-linux.sh lock-run`)
 IP2=$(cut -f2 <<<"$line")
 say "sharee node up on tailnet 2: $IP2"
 sleep 15
@@ -78,7 +79,7 @@ say "sharee's netmap entry for the shared machine:"
 redact "$(on "sudo tailscale --socket=/run/ra-bench/$SHAREE/tailscaled.sock status --json" | jq -c --arg ip "$IP1" '.Peer[] | select(.TailscaleIPs | index($ip)) | {DNSName, HostName, Tags, ShareeNode, Online}')"
 say "sharee's own name: $(redact "$(on "sudo tailscale --socket=/run/ra-bench/$SHAREE/tailscaled.sock status --json" | jq -r '.Self.DNSName')")"
 say "request from the sharee node to https://$FQDN1/ through its HTTP proxy (certificate verified):"
-out=$(on "curl -sS --max-time 60 -x http://127.0.0.1:1066 -w '\nHTTP %{http_code} ssl_verify_result=%{ssl_verify_result}\n' https://$FQDN1/v1b" 2>&1)
+out=$(on "sudo ip netns exec rabench curl -sS --max-time 60 -x http://127.0.0.1:1056 -w '\nHTTP %{http_code} ssl_verify_result=%{ssl_verify_result}\n' https://$FQDN1/v1b" 2>&1)
 code=$(tail -1 <<<"$out")
 echoed=$(head -n -1 <<<"$out")
 say "  $code"

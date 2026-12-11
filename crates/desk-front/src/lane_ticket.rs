@@ -46,7 +46,8 @@ pub enum Refused {
     Replay,
 }
 
-/// The accepted public keys by KID (ticket-keys.json: `{"keys":[{"kid":"…","alg":"ed25519","pub":"B64URL"}]}`).
+/// The accepted public keys by KID (ticket-keys.json, JWK form:
+/// `{"keys":[{"kid":"…","kty":"OKP","crv":"Ed25519","x":"B64URL(32 bytes)"}]}`, at most two).
 #[derive(Debug, Clone, Default)]
 pub struct KeySet(HashMap<String, VerifyingKey>);
 
@@ -57,9 +58,9 @@ struct KeyFile {
 #[derive(Deserialize)]
 struct KeyEntry {
     kid: String,
-    alg: String,
-    #[serde(rename = "pub")]
-    public: String,
+    kty: String,
+    crv: String,
+    x: String,
 }
 
 impl KeySet {
@@ -75,7 +76,11 @@ impl KeySet {
         );
         let mut m = HashMap::new();
         for k in f.keys {
-            anyhow::ensure!(k.alg == "ed25519", "key {}: alg must be ed25519", k.kid);
+            anyhow::ensure!(
+                k.kty == "OKP" && k.crv == "Ed25519",
+                "key {}: kty OKP, crv Ed25519",
+                k.kid
+            );
             anyhow::ensure!(
                 !k.kid.is_empty()
                     && k.kid
@@ -84,7 +89,7 @@ impl KeySet {
                 "bad kid"
             );
             let raw: [u8; 32] = B64
-                .decode(k.public.as_bytes())?
+                .decode(k.x.as_bytes())?
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("key {}: 32 bytes", k.kid))?;
             m.insert(k.kid, VerifyingKey::from_bytes(&raw)?);
@@ -171,7 +176,7 @@ mod tests {
     fn keyset(sk: &SigningKey, kid: &str) -> KeySet {
         let pubk = B64.encode(sk.verifying_key().to_bytes());
         KeySet::parse(&format!(
-            r#"{{"keys":[{{"kid":"{kid}","alg":"ed25519","pub":"{pubk}"}}]}}"#
+            r#"{{"keys":[{{"kid":"{kid}","kty":"OKP","crv":"Ed25519","x":"{pubk}"}}]}}"#
         ))
         .unwrap()
     }
@@ -292,9 +297,14 @@ mod tests {
         assert!(KeySet::parse(r#"{"keys":[]}"#).is_err());
         let p = B64.encode(key().verifying_key().to_bytes());
         let three = format!(
-            r#"{{"keys":[{{"kid":"a","alg":"ed25519","pub":"{p}"}},{{"kid":"b","alg":"ed25519","pub":"{p}"}},{{"kid":"c","alg":"ed25519","pub":"{p}"}}]}}"#
+            r#"{{"keys":[{{"kid":"a","kty":"OKP","crv":"Ed25519","x":"{p}"}},{{"kid":"b","kty":"OKP","crv":"Ed25519","x":"{p}"}},{{"kid":"c","kty":"OKP","crv":"Ed25519","x":"{p}"}}]}}"#
         );
         assert!(KeySet::parse(&three).is_err());
-        assert!(KeySet::parse(&format!(r#"{{"keys":[{{"kid":"a","alg":"rsa","pub":"{p}"}}]}}"#)).is_err());
+        assert!(
+            KeySet::parse(&format!(
+                r#"{{"keys":[{{"kid":"a","kty":"RSA","crv":"Ed25519","x":"{p}"}}]}}"#
+            ))
+            .is_err()
+        );
     }
 }

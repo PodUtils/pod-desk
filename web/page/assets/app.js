@@ -101,10 +101,14 @@ async function loadEngine() {
 }
 
 async function connectOnce() {
-    const r = await fetch('./api/ticket', { method: 'POST' });
+    // JSON-only POST, same origin (the front refuses anything else, spec §3.5); the login comes from /api/whoami.
+    const r = await fetch('./api/ticket', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'desk' }),
+    });
     if (!r.ok) throw new Error(`ticket: HTTP ${r.status} ${await r.text()}`);
-    const { ticket, user } = await r.json();
-    $('who').textContent = user;
+    const { ticket } = await r.json();
+    const me = await fetch('./api/whoami').then((x) => (x.ok ? x.json() : {})).catch(() => ({}));
+    $('who').textContent = me.login || '';
     stats.connectStart = performance.now(); stats.firstFrameMs = null;
 
     const el = document.createElement('iron-remote-desktop');
@@ -180,4 +184,10 @@ setInterval(() => {
     }
 }, 1000);
 
-loop();
+// The Terminal view (#term) is term.js's; the desktop starts only in the Desktop view.
+if (location.hash.startsWith('#term')) {
+    $('status').textContent = '';
+    $('bar').hidden = true;
+} else {
+    loop();
+}

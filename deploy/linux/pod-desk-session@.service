@@ -1,0 +1,21 @@
+# The encoder process of user %i (pod-desk session, B1s): capture, H.264, EGFX, input, clipboard, audio.
+# The front hands it each accepted desktop WebSocket over its socket (fd passing, docs/session-socket-api.md).
+# Its socket: /run/pod-desk-%i/session.sock (0700 directory owned by %i, socket 0600; the front is root).
+[Unit]
+Description=pod-desk session of %i (H.264 desktop encoder)
+After=pod-desk-desktop@%i.service
+Requires=pod-desk-desktop@%i.service
+
+[Service]
+User=%i
+EnvironmentFile=-/etc/pod-desk/desktop-%i.env
+ExecStart=/opt/pod-desk/current/bin/pod-desk session --config /etc/pod-desk/front.toml --user %i
+RuntimeDirectory=pod-desk-%i
+RuntimeDirectoryMode=0700
+UMask=0077
+Environment=POD_DESK_LOG=info
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

@@ -21,10 +21,15 @@
   <button id="btnPaste" title="Send this browser's clipboard to the desktop (then Ctrl+V there)">Paste</button>
   <button id="btnFull">Fullscreen</button>
   <button id="btnReconnect">Reconnect</button>
+  <a id="toTerm" href="#term" style="color:#9cf">Terminal</a>
   <span id="stats"></span>
 </div>
 <div id="screen"></div>
 <div id="status">Connecting…</div>
-<script type="module" src="./app.js"></script>
+<div id="termroot" hidden></div>
+<link rel="stylesheet" href="./assets/xterm/xterm.css">
+<link rel="stylesheet" href="./assets/term.css">
+<script type="module" src="./assets/app.js"></script>
+<script type="module" src="./assets/term.js"></script>
 </body>
 </html>

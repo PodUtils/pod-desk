@@ -1,0 +1,165 @@
+desk-rdcleanpath: hand-over from B1w to B1f (spec v1.0 §3.8, §13.3)
+=====================================================================
+
+1. Dependencies
+---------------
+
+The crate names its own versions; nothing is needed in [workspace.dependencies]
+(B1f may move them there):
+
+    ironrdp-rdcleanpath.workspace = true                  (already there)
+    sha2 = "0.10"
+    tokio, rustls, tokio-rustls (workspace)               (optional: features io, proxy)
+    futures-util = { workspace = true, features = ["sink"] }
+    [target.'cfg(windows)'.dependencies]
+    wmi = { version = "0.18", default-features = false }  (Win32_TSGeneralSetting)
+    serde (workspace)
+    windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+Default features: io + proxy. Cargo.lock: B1w's branch does not commit
+Cargo.lock (B1f owns it); `cargo` adds der_derive, ironrdp-rdcleanpath's
+der 0.8 derive, sha2 0.10, wmi 0.18 and windows 0.62 at the merge.
+
+The same files (without rdp_cert_windows.rs) are podcrates' pod-rdcleanpath,
+branch ra-rdcleanpath (PodUtils/podcrates#336; B1f opens the PR at the end
+of M2). Keep the two in step: a fix goes to both.
+
+2. The acceptor for M2 (replaces steps 1-5 of desk-session/src/proto_web.rs)
+---------------------------------------------------------------------------
+
+The front's /rdp handler on Linux, with axum's WebSocket (`ws`), the ticket
+map, the session's connection channel `conn_tx` and its certificate
+`cert_der` (sketch; names are the prototype's):
+
+    use desk_rdcleanpath::{Limits, flow::serve_own, io::Counters};
+    use futures_util::{SinkExt as _, StreamExt as _};
+
+    let (ws_tx, ws_rx) = socket.split();
+    // Binary messages in; a Close or an error ends the stream.
+    let rx = ws_rx
+        .take_while(|m| std::future::ready(!matches!(m, Ok(Message::Close(_)) | Err(_))))
+        .filter_map(|m| std::future::ready(match m {
+            Ok(Message::Binary(b)) => Some(Ok(b.to_vec())),
+            _ => None,
+        }));
+    let tx = ws_tx
+        .sink_map_err(std::io::Error::other)
+        .with(|b: Vec<u8>| std::future::ready(Ok::<_, std::io::Error>(Message::Binary(b.into()))));
+    let check = |r: &desk_rdcleanpath::Request| {
+        // single use, 60 s, bound to login + kind + tab + machine (§3.5)
+        if tickets.take(&r.token, &login, "desk") { Ok(()) } else { Err(403) }
+    };
+    let connect = || async {
+        let (server_side, ours) = tokio::io::duplex(256 * 1024);
+        conn_tx.send(IncomingConnection::new(server_side, TransportTls::AlreadyDone, None)).await
+            .map_err(|_| std::io::Error::other("RDP server gone"))?;
+        Ok(ours)
+    };
+    let r = serve_own(Box::pin(rx), Box::pin(tx), Limits::default(), check, connect,
+                      vec![cert_der.clone()], "127.0.0.1:3389", &counters).await;
+
+On the relay lane the ticket is the Pod-Desk-Ticket header (checked before the
+upgrade); `check` then returns Ok(()) and ignores r.token (§3.4).
+After serve_own returns, send the WebSocket Close. The X.224 confirm is read
+with a 15 s deadline and a 1 KiB bound (Limits).
+
+3. Windows (M7): the `#[cfg(windows)] mod` lines, dependencies, CLI, install-front.ps1
+-------------------------------------------------------------------------------------
+
+B1w's files (on branch b1w; they compile and their tests pass on Windows with
+the lines below, which B1w keeps uncommitted because the files are B1f's):
+
+crates/desk-front/src/lib.rs, append:
+
+    #[cfg(windows)]
+    mod account_windows;
+    #[cfg(windows)]
+    mod lsa_windows;
+    #[cfg(windows)]
+    mod m7live_windows;
+    #[cfg(windows)]
+    pub mod otp_windows;
+    #[cfg(windows)]
+    pub mod rdp_windows;
+
+crates/desk-front/Cargo.toml, append:
+
+    [target.'cfg(windows)'.dependencies]
+    desk-rdcleanpath.workspace = true
+    tokio.workspace = true
+    futures-util = { workspace = true, features = ["sink"] }
+    rustls.workspace = true
+    tracing.workspace = true
+    zeroize = "1"
+    getrandom = { version = "0.3", features = ["std"] }
+    windows-sys = { version = "0.61", features = [
+        "Win32_Foundation",
+        "Win32_Security",
+        "Win32_Security_Authentication_Identity",
+        "Win32_NetworkManagement_NetManagement",
+        "Win32_System_SystemInformation",
+    ] }
+
+    [target.'cfg(windows)'.dev-dependencies]
+    desk-term.workspace = true
+
+crates/desk-term/src/lib.rs, append:
+
+    #[cfg(windows)]
+    pub mod conpty_windows;
+
+crates/desk-term/Cargo.toml, append:
+
+    [target.'cfg(windows)'.dependencies]
+    zeroize = "1"
+    windows-sys = { version = "0.61", features = [
+        "Win32_Foundation",
+        "Win32_Security",
+        "Win32_System_Console",
+        "Win32_System_Environment",
+        "Win32_System_Pipes",
+        "Win32_System_Threading",
+        "Win32_UI_Shell",
+    ] }
+
+What the Windows front calls (B1f's router and main.rs):
+
+    // at start (blocking: spawn_blocking), LocalSystem:
+    let desk = desk_front::rdp_windows::WindowsDesk::start("agent", &cfg.machine, provider)?;
+    desk.spawn_rotation();                       // every 15 s: 5 min after issue, and after a disconnect
+    // POST /api/ticket {"kind":"desk"} on Windows: add the user and the password
+    let issued = desk.ticket_password().await?;  // same password within its 5-min window
+    json!({"ticket": t, "expires": e, "user": desk.user, "password": issued.password.as_str()})
+    // GET /rdp (WebSocket): rx/tx as in section 2
+    desk.serve(rx, tx, check, &counters).await   // RDCleanPath -> 127.0.0.1:3389, pin read locally
+    // GET /term on Windows: under the password's lock, as agent, elevated
+    let term = desk.otp.with_current(|pw| desk_term::conpty_windows::Terminal::spawn(&Spawn {
+        user: Some("agent"), password: pw, command: "pwsh.exe -NoLogo", cols, rows,
+        elevated: true, desktop: None }))?;
+    // then term.output() / term.input() in spawn_blocking pumps; term.resize(c, r) on `resize`.
+    // `pwsh.exe` when present, else `powershell.exe -NoLogo`; "WSL (tmux)": `wsl.exe -- tmux new-session -A -s TAB`.
+
+    // pod-desk front --init-agent-password [--user agent] [--force]   (install-front.ps1 step 4)
+    std::process::exit(match desk_front::rdp_windows::init_agent_password(&user, force) {
+        Ok(true) => { println!("agent password: reset (new install)"); 0 }
+        Ok(false) => { println!("agent password: kept"); 0 }
+        Err(e) => { eprintln!("agent password: {e}"); 1 }
+    });
+
+Logs never carry the password; `Issued`'s Debug hides it; the JSON answer is the
+only place it leaves the process.
+
+install-front.ps1: crates/desk-rdcleanpath/handover/install-front.ps1 (copy to
+deploy/windows/install-front.ps1). Parses in PowerShell 5.1 and 7. `-Check` is
+the drift check (exit 1). It writes the serve config once through a one-shot task
+as the Tailscale profile owner (`-ServeVia interactive` on an auto-logon host;
+`-ServeVia password` is the join's way and resets the owner's password, as the
+join does). front.toml gets `serve_target` (V1b(c): unix: path or loopback TCP).
+
+4. For B5 (host.ps1 / image `desk` unit, phase 2)
+-------------------------------------------------
+
+The `desk` unit = the pinned zip (SHA-256 from pod-desk.pin, own-artifacts.tsv)
+then `install-front.ps1 -Zip Z -Sha256 S -Machine NAME`; its drift check =
+`install-front.ps1 -Check -Machine NAME`. host.ps1 already owns minimum password
+age 0 / history off (V17); the script checks the same and does not fight it.

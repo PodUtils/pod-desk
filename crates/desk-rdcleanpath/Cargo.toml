@@ -11,4 +11,43 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# The same files as podcrates' pod-rdcleanpath (branch ra-rdcleanpath, the
+# PR for PodUtils/podcrates#336), plus rdp_cert_windows.rs. When that PR is
+# merged, this crate becomes a re-export of pod-rdcleanpath.
+[features]
+default = ["io", "proxy"]
+io = ["dep:tokio", "dep:futures-util"]
+proxy = ["io", "dep:rustls", "dep:tokio-rustls"]
+
 [dependencies]
+ironrdp-rdcleanpath.workspace = true
+sha2 = "0.10"
+tokio = { workspace = true, optional = true }
+futures-util = { workspace = true, features = ["sink"], optional = true }
+rustls = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+rustls.workspace = true
+tokio-rustls.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
+
+[[test]]
+name = "proxy"
+required-features = ["proxy"]
+
+[[test]]
+name = "io"
+required-features = ["io"]
+
+# rdp_cert_windows.rs: the RDP certificate that TermService uses, read
+# locally (Win32_TSGeneralSetting, then the local machine store).
+[target.'cfg(windows)'.dependencies]
+wmi = { version = "0.18", default-features = false }
+serde = { workspace = true }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[[example]]
+name = "probe_termservice"
+required-features = ["proxy"]

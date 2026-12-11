@@ -97,7 +97,7 @@ fn owned(h: HANDLE) -> OwnedHandle {
 /// Logs `user` on (interactive) and gives the token to use: the linked one
 /// when `elevated` and the logon gave a filtered token.
 #[allow(unsafe_code)]
-fn logon(user: &str, password: &str, elevated: bool) -> io::Result<OwnedHandle> {
+pub fn logon(user: &str, password: &str, elevated: bool) -> io::Result<OwnedHandle> {
     let (u, dot) = (wide(user), wide("."));
     let pw = Zeroizing::new(wide(password));
     let mut token: HANDLE = ptr::null_mut();

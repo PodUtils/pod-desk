@@ -60,6 +60,17 @@ pub fn init_agent_password(user: &str, force: bool) -> io::Result<bool> {
     Ok(true)
 }
 
+/// `pod-desk front --init-agent-password [--user U] [--force]` (install-front.ps1): the password as
+/// [`init_agent_password`], then no secure screen saver in `user`'s own hive (its profile is made if it
+/// does not exist yet). Returns true when it reset the password.
+pub fn init_agent(user: &str, force: bool) -> io::Result<bool> {
+    let reset = init_agent_password(user, force)?;
+    let otp = Otp::recover(LocalAccount::new(user)?, LsaSecrets::for_user(user), os_password)
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    otp.with_current(|pw| crate::account_windows::no_screen_lock(user, pw))?;
+    Ok(reset)
+}
+
 /// The Windows desktop of the front.
 pub struct WindowsDesk {
     pub user: String,
@@ -76,6 +87,10 @@ impl WindowsDesk {
     /// destination.
     pub fn start(user: &str, machine: &str, provider: Arc<CryptoProvider>) -> Result<Arc<Self>, OtpError> {
         let otp = Otp::recover(LocalAccount::new(user)?, LsaSecrets::for_user(user), os_password)?;
+        // The no-lock of agent's hive, again at each start (a profile reset brings the lock back).
+        if let Err(e) = otp.with_current(|pw| crate::account_windows::no_screen_lock(user, pw)) {
+            warn!(%e, "agent's screen saver policy not written");
+        }
         let addr: SocketAddr = TERMSERVICE.parse().map_err(io::Error::other)?;
         Ok(Arc::new(Self {
             user: user.to_owned(),
@@ -120,11 +135,13 @@ impl WindowsDesk {
             server_addr: self.policy.dial(),
         };
         let otp = &self.otp;
+        let started = std::sync::atomic::AtomicBool::new(false);
         let check = |r: &Request| {
             check(r)?;
             // The browser's CredSSP starts once the gateway answers: no
             // rotation for the login window.
             otp.login_started(Instant::now());
+            started.store(true, std::sync::atomic::Ordering::Relaxed);
             Ok(())
         };
         let dial = |a: SocketAddr| async move {
@@ -133,8 +150,13 @@ impl WindowsDesk {
             Ok(s)
         };
         let r = serve_gateway(rx, tx, &self.policy, &up, check, dial, counters).await;
+        // Every end after the ticket passed rotates (an I/O error too): the
+        // password may have reached the browser.
+        if started.load(std::sync::atomic::Ordering::Relaxed) {
+            self.otp.disconnected();
+        }
         match &r {
-            Ok(_) => self.otp.disconnected(),
+            Ok(_) => {}
             Err(FlowError::Proxy(ProxyError::PinMismatch { seen })) => {
                 warn!(%seen, "TermService shows another certificate: reading the pin again");
                 let me = Arc::clone(self);

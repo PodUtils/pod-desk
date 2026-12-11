@@ -1,6 +1,6 @@
 // Headless Chrome driver for pod-desk. Samples the page (WebCodecs frames, WebSocket bytes) and the server
 // (/api/stats) every second; optional key-to-frame latency probes.
-// usage: node drive-pd.mjs --url URL --seconds N --tag NAME --out DIR [--size 1920x1080] [--probes N] [--shot 1]
+// usage: node drive-pd.mjs --url URL --seconds N --tag NAME --out DIR [--size 1920x1080] [--probes N] [--shot 1] [--proxy socks5://H:P]
 import puppeteer from 'puppeteer-core';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,7 +19,7 @@ const browser = await puppeteer.launch({
     headless: true,
     userDataDir: `/tmp/pd-chrome-${process.pid}`,
     args: ['--no-first-run', '--no-default-browser-check', `--window-size=${W},${H}`, '--autoplay-policy=no-user-gesture-required',
-        `--unsafely-treat-insecure-origin-as-secure=${origin}`],
+        `--unsafely-treat-insecure-origin-as-secure=${origin}`, ...(args.proxy ? [`--proxy-server=${args.proxy}`] : [])],
     defaultViewport: { width: W, height: H },
 });
 try {
@@ -94,7 +94,7 @@ try {
         window: s1.window, srttMs: s1.srtt_ms, minRttMs: s1.min_rtt_ms, bitrateKbps: s1.bitrate_kbps,
         clientDecodeUs: s1.client_decode_us, size: `${s1.width}x${s1.height}`, path: s1.path, user: s1.user,
         maxGapMs: gaps, decoderErrors: p1.decErr, codec: p1.codecs, reconnects: p1.connects - p0.connects,
-        probesMs: probes.length ? { n: probes.length, min: Math.round(probes[0]), median: Math.round(probes[probes.length >> 1]), p90: Math.round(probes[Math.floor(probes.length * 0.9)]) } : undefined,
+        probesMs: probes.length ? { n: probes.length, min: Math.round(probes[0]), median: Math.round(probes[probes.length >> 1]), p90: Math.round(probes[Math.floor(probes.length * 0.9)]), p95: Math.round(probes[Math.min(probes.length - 1, Math.floor(probes.length * 0.95))]) } : undefined,
     };
     fs.mkdirSync(out, { recursive: true });
     if (args.shot === '1') await page.screenshot({ path: path.join(out, `shot-${tag}.png`) });

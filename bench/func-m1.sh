@@ -23,10 +23,14 @@ ln -sfn "$HOME/ra-b1f/driver/node_modules" "$HOME/b1s/driver/node_modules"
 # re-runs itself under `ra-lock x` (writer preference over builds) and holds it only for its own run.
 if [ "${RA_LOCK_HELD:-0}" != 1 ]; then
   [ -f "$0" ] || { echo "run as a file (ra-lock re-exec), or under bed-linux.sh run --lock" >&2; exit 2; }
-  exec env RA_LOCK_HELD=1 ra-lock x bash "$0" "$@"
+  # A hard limit: a hung browser must never hold the bed (the drivers also run under their own timeout).
+  exec env RA_LOCK_HELD=1 ra-lock x timeout -k 10 900 bash "$0" "$@"
 fi
 STOP="systemctl stop ra-b1s-session ra-b1s-desktop; rm -rf $RUN"
 cleanup() {
+  # Every driver and its Chrome (they inherit the lock descriptors: none may outlive this script).
+  pkill -9 -u "$USER" -f "$HOME/b1s/driver/func.mjs" 2>/dev/null
+  pkill -9 -u "$USER" -f "/tmp/pd-func-" 2>/dev/null
   sudo sh -c "$STOP" >/dev/null 2>&1
   sudo systemctl reset-failed ra-b1s-session.service ra-b1s-desktop.service >/dev/null 2>&1
   sudo systemctl stop ra-rollback-b1s-func.timer >/dev/null 2>&1
@@ -62,15 +66,19 @@ $X setsid -f xfce4-terminal --title=pdterm --dynamic-title-mode=none --geometry=
 sleep 2
 $X xdotool search --name pdterm windowmove 100 100 windowactivate >/dev/null 2>&1
 slog() { sudo journalctl -u ra-b1s-session --no-pager -o short-precise "$@"; }
-func() { "$NODE" "$HOME/b1s/driver/func.mjs" --url "$URL" "$@"; }
+# Each driver runs as a direct child (so $! is node's pid, which names its Chrome profile pd-func-PID),
+# closes the lock descriptors, and has its own time limit.
+func() { timeout -k 5 120 "$NODE" "$HOME/b1s/driver/func.mjs" --url "$URL" "$@" 8>&- 9>&-; }
 
 # (1) stuck key
 say "check 1: stuck key"
-func --mode stuckkey > "$OUT/f-stuck.txt" 2>&1 &
+timeout -k 5 120 "$NODE" "$HOME/b1s/driver/func.mjs" --url "$URL" --mode stuckkey > "$OUT/f-stuck.txt" 2>&1 8>&- 9>&- &
 drv=$!
 for _ in $(seq 300); do grep -q HOLDING "$OUT/f-stuck.txt" && break; sleep 0.1; done
 t_kill=$(date +%s.%N)
-pkill -9 -f "pd-func-$drv" ; kill -9 $drv 2>/dev/null; wait $drv 2>/dev/null
+npid=$(pgrep -P "$drv" -f func.mjs | head -1)
+# Chrome dies first (as a crashed browser would), then its driver.
+pkill -9 -f "pd-func-${npid:-none}"; kill -9 "${npid:-$drv}" "$drv" 2>/dev/null; wait "$drv" 2>/dev/null
 sleep 3
 stop=$(slog --since "@${t_kill%.*}" | grep -m1 'pipeline stop')
 ended=$(slog --since "@${t_kill%.*}" | grep -m1 'connection ended')
@@ -90,7 +98,7 @@ if [ "$(jq -r .final <<<"$r" 2>/dev/null)" = 1280x720 ] && [ "$xs" = 1280x720 ] 
 
 # (3) odd size from inside the desktop, while connected
 say "check 3: odd size"
-func --mode resize --steps 1280x720 > "$OUT/f-odd-pre.txt" 2>&1 &
+timeout -k 5 120 "$NODE" "$HOME/b1s/driver/func.mjs" --url "$URL" --mode resize --steps 1280x720 > "$OUT/f-odd-pre.txt" 2>&1 8>&- 9>&- &
 drv=$!
 sleep 6
 $X xrandr --newmode odd1365 0 1365 1365 1365 1365 767 767 767 767 2>/dev/null

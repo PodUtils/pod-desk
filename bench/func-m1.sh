@@ -17,6 +17,8 @@ X="sudo -u $U env DISPLAY=$DISP XDG_RUNTIME_DIR=/run/user/$UIDA HOME=/home/$U"
 URL="http://127.0.0.1:$PORT/?engine=upstream"
 say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
 mkdir -p "$OUT"
+mkdir -p "$HOME/b1s/driver"
+ln -sfn "$HOME/ra-b1f/driver/node_modules" "$HOME/b1s/driver/node_modules"
 exec 9>/var/lock/ra-bench.lock
 flock -x 9
 STOP="systemctl stop ra-b1s-session ra-b1s-desktop; rm -rf $RUN"

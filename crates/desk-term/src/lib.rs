@@ -213,3 +213,7 @@ pub mod tmux {
         }
     }
 }
+
+// ConPTY as agent (B1w, M7).
+#[cfg(windows)]
+pub mod conpty_windows;

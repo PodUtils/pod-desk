@@ -726,11 +726,14 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "desk-localapi",
+ "desk-rdcleanpath",
  "desk-term",
  "ed25519-dalek 2.2.0",
  "futures-util",
+ "getrandom 0.3.4",
  "http-body-util",
  "rand 0.9.5",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
@@ -738,6 +741,8 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -814,6 +819,8 @@ dependencies = [
  "libc",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

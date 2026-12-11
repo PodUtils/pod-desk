@@ -386,8 +386,12 @@ impl Flow {
         let threshold = (0.25 * min_rtt).max(40.0);
         let old = self.bitrate_kbps;
         // A queue while the byte window holds the sender back is the network's: fewer bits per frame.
-        // A queue behind the frame window is the client's decoder: the frame rate already follows it.
-        if queue_ms > threshold && self.bytes_limited_since_adjust {
+        // A queue behind the frame window is the client's decoder: the frame rate already follows it,
+        // and the window (1.25 x the acked rate) keeps that queue near a quarter of the RTT. A queue
+        // longer than the path's own RTT is therefore the network's whatever window holds the sender
+        // (a slow path at the 8-frame floor).
+        let network_queue = queue_ms > min_rtt.max(100.0);
+        if (queue_ms > threshold && self.bytes_limited_since_adjust) || network_queue {
             self.bitrate_kbps = (f64::from(self.bitrate_kbps) * 0.85) as u32;
         } else if queue_ms < threshold / 2.0 {
             self.bitrate_kbps = (f64::from(self.bitrate_kbps) * 1.05) as u32 + 100;
@@ -623,13 +627,13 @@ mod tests {
     fn pacing_spreads_large_frames_at_cap_rate() {
         let t0 = Instant::now();
         let mut f = Flow::new(Road::PublicDerp, Bounds::default_for(Road::PublicDerp), t0);
-        // 300 KB at 6 Mbit/s = 400 ms on the wire.
-        f.on_sent(0, 300_000, t0);
+        // 100 KB at 6 Mbit/s = 133 ms on the wire.
+        f.on_sent(0, 100_000, t0);
         match f.gate(t0 + ms(100)) {
-            Gate::Pace(d) => assert!(d >= ms(290) && d <= ms(300), "{d:?}"),
+            Gate::Pace(d) => assert!(d >= ms(30) && d <= ms(34), "{d:?}"),
             g => panic!("{g:?}"),
         }
-        assert_eq!(f.gate(t0 + ms(401)), Gate::Go);
+        assert_eq!(f.gate(t0 + ms(134)), Gate::Go);
     }
 
     #[test]

@@ -286,10 +286,7 @@ pub fn xrandr_resize(display: &str, width: u16, height: u16) -> anyhow::Result<(
     }
     let st = run(&["--output", &output, "--mode", &name])?;
     anyhow::ensure!(st.success(), "xrandr --mode {name} failed");
-    for m in modes
-        .iter()
-        .filter(|m| m.name.starts_with("pd") && m.name != name && !m.current)
-    {
+    for m in modes.iter().filter(|m| m.name.starts_with("pd") && m.name != name) {
         let _ = run(&["--delmode", &output, &m.name]);
         let _ = run(&["--rmmode", &m.name]);
     }
@@ -308,7 +305,6 @@ fn xrandr_current(display: &str) -> Option<String> {
 #[derive(Debug, PartialEq, Eq)]
 struct Mode {
     name: String,
-    current: bool,
 }
 
 /// The first connected output of `xrandr --current` and its modes.
@@ -328,10 +324,7 @@ fn parse_xrandr(text: &str) -> (Option<String>, Vec<Mode>) {
         if output.is_some()
             && let Some(name) = line.split_whitespace().next()
         {
-            modes.push(Mode {
-                name: name.to_string(),
-                current: line.contains('*'),
-            });
+            modes.push(Mode { name: name.to_string() });
         }
     }
     (output, modes)
@@ -356,11 +349,8 @@ mod tests {
         let t = t.as_str();
         let (out, modes) = parse_xrandr(t);
         assert_eq!(out.as_deref(), Some("VNC-0"));
-        let names: Vec<_> = modes.iter().map(|m| (m.name.as_str(), m.current)).collect();
-        assert_eq!(
-            names,
-            vec![("1920x1080", false), ("pd1600x900", true), ("pd1280x720", false)]
-        );
+        let names: Vec<_> = modes.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, vec!["1920x1080", "pd1600x900", "pd1280x720"]);
     }
 
     #[test]

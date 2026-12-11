@@ -7,6 +7,8 @@ pub mod identity;
 pub mod lane_ticket;
 pub mod server;
 pub mod tabs;
+#[cfg(target_os = "linux")]
+pub mod term;
 pub mod tickets;
 
 #[cfg(test)]

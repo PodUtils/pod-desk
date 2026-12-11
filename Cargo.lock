@@ -726,6 +726,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "desk-localapi",
+ "desk-term",
  "ed25519-dalek 2.2.0",
  "futures-util",
  "http-body-util",
@@ -809,6 +810,11 @@ dependencies = [
 [[package]]
 name = "desk-term"
 version = "0.1.0"
+dependencies = [
+ "libc",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "digest"

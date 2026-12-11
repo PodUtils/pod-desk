@@ -65,7 +65,7 @@ pub fn router<W: WhoisSource + 'static>(app: Arc<App<W>>) -> Router {
         .route("/api/tabs", get(tabs_list::<W>))
         .route("/api/tabs/{id}", delete(tabs_delete::<W>))
         .route("/api/stats", get(stats::<W>))
-        .route("/term", get(not_yet))
+        .route("/term", term_route::<W>())
         .route("/rdp", get(not_yet))
         .route("/healthz", get(|| async { "ok" }));
     Router::new()
@@ -93,7 +93,7 @@ async fn guard_layer<W: WhoisSource>(State(app): State<Arc<App<W>>>, req: Reques
     resp
 }
 
-async fn caller<W: WhoisSource>(app: &App<W>, headers: &HeaderMap) -> Result<Caller, Refusal> {
+pub(crate) async fn caller<W: WhoisSource>(app: &App<W>, headers: &HeaderMap) -> Result<Caller, Refusal> {
     let r = identity::resolve(headers, &app.whois, &app.cfg.cap_name, &app.cfg.machine).await;
     if let Err(e) = &r {
         app.counters.refused.fetch_add(1, Relaxed);
@@ -177,9 +177,16 @@ async fn tabs_list<W: WhoisSource>(State(app): State<Arc<App<W>>>, headers: Head
     Ok(Json(app.tabs.list(&c.registry_key())).into_response())
 }
 
+#[derive(Deserialize, Default)]
+struct DeleteQuery {
+    #[serde(default)]
+    kill: Option<u8>,
+}
+
 async fn tabs_delete<W: WhoisSource>(
     State(app): State<Arc<App<W>>>,
     Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<DeleteQuery>,
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
     let c = caller(&app, &headers).await?;
@@ -191,7 +198,15 @@ async fn tabs_delete<W: WhoisSource>(
     }
     match app.tabs.remove(&c.registry_key(), &id) {
         Some(tab) => {
-            tracing::info!(login = %c.login, tab = %tab.id, "tab closed");
+            #[cfg(target_os = "linux")]
+            if q.kill == Some(1)
+                && let Ok(t) = desk_term::tmux::Tmux::new(&app.cfg.session_user)
+            {
+                let _ = t.kill_session(&tab.tmux_session).await;
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = q.kill;
+            tracing::info!(login = %c.login, tab = %tab.id, kill = ?q.kill, "tab closed");
             Ok(StatusCode::NO_CONTENT.into_response())
         }
         None => Err(Refusal {
@@ -209,6 +224,15 @@ async fn stats<W: WhoisSource>(State(app): State<Arc<App<W>>>, headers: HeaderMa
         "live_tickets": app.tickets.live(),
     }))
     .into_response())
+}
+
+#[cfg(target_os = "linux")]
+fn term_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
+    get(crate::term::handler::<W>)
+}
+#[cfg(not(target_os = "linux"))]
+fn term_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
+    get(not_yet)
 }
 
 async fn not_yet() -> Response {

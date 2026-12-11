@@ -1,0 +1,70 @@
+desk-rdcleanpath: hand-over from B1w to B1f (spec v1.0 §3.8, §13.3)
+=====================================================================
+
+1. Dependencies
+---------------
+
+The crate names its own versions; nothing is needed in [workspace.dependencies]
+(B1f may move them there):
+
+    ironrdp-rdcleanpath.workspace = true                  (already there)
+    sha2 = "0.10"
+    tokio, rustls, tokio-rustls (workspace)               (optional: features io, proxy)
+    futures-util = { workspace = true, features = ["sink"] }
+    [target.'cfg(windows)'.dependencies]
+    wmi = { version = "0.18", default-features = false }  (Win32_TSGeneralSetting)
+    serde (workspace)
+    windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+Default features: io + proxy. Cargo.lock: B1w's branch does not commit
+Cargo.lock (B1f owns it); `cargo` adds der_derive, ironrdp-rdcleanpath's
+der 0.8 derive, sha2 0.10, wmi 0.18 and windows 0.62 at the merge.
+
+The same files (without rdp_cert_windows.rs) are podcrates' pod-rdcleanpath,
+branch ra-rdcleanpath (PodUtils/podcrates#336; B1f opens the PR at the end
+of M2). Keep the two in step: a fix goes to both.
+
+2. The acceptor for M2 (replaces steps 1-5 of desk-session/src/proto_web.rs)
+---------------------------------------------------------------------------
+
+The front's /rdp handler on Linux, with axum's WebSocket (`ws`), the ticket
+map, the session's connection channel `conn_tx` and its certificate
+`cert_der` (sketch; names are the prototype's):
+
+    use desk_rdcleanpath::{Limits, flow::serve_own, io::Counters};
+    use futures_util::{SinkExt as _, StreamExt as _};
+
+    let (ws_tx, ws_rx) = socket.split();
+    // Binary messages in; a Close or an error ends the stream.
+    let rx = ws_rx
+        .take_while(|m| std::future::ready(!matches!(m, Ok(Message::Close(_)) | Err(_))))
+        .filter_map(|m| std::future::ready(match m {
+            Ok(Message::Binary(b)) => Some(Ok(b.to_vec())),
+            _ => None,
+        }));
+    let tx = ws_tx
+        .sink_map_err(std::io::Error::other)
+        .with(|b: Vec<u8>| std::future::ready(Ok::<_, std::io::Error>(Message::Binary(b.into()))));
+    let check = |r: &desk_rdcleanpath::Request| {
+        // single use, 60 s, bound to login + kind + tab + machine (§3.5)
+        if tickets.take(&r.token, &login, "desk") { Ok(()) } else { Err(403) }
+    };
+    let connect = || async {
+        let (server_side, ours) = tokio::io::duplex(256 * 1024);
+        conn_tx.send(IncomingConnection::new(server_side, TransportTls::AlreadyDone, None)).await
+            .map_err(|_| std::io::Error::other("RDP server gone"))?;
+        Ok(ours)
+    };
+    let r = serve_own(Box::pin(rx), Box::pin(tx), Limits::default(), check, connect,
+                      vec![cert_der.clone()], "127.0.0.1:3389", &counters).await;
+
+On the relay lane the ticket is the Pod-Desk-Ticket header (checked before the
+upgrade); `check` then returns Ok(()) and ignores r.token (§3.4).
+After serve_own returns, send the WebSocket Close. The X.224 confirm is read
+with a 15 s deadline and a 1 KiB bound (Limits).
+
+3. Windows (M7): the `#[cfg(windows)] mod` lines and install-front.ps1
+---------------------------------------------------------------------
+
+Follow in the next revision of this file (desk-front/src/*_windows.rs,
+desk-term/src/*_windows.rs).

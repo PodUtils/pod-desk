@@ -5,11 +5,12 @@
 # NLA/CredSSP, no desktop, so no interactive logon before V20) logs agent on
 # with the password that the front holds. The password goes from the VM's
 # stdout through a pipe into FreeRDP's stdin: never a file, a log or an argv.
-# Usage: m7live-driver.sh VM_IP KNOWN_HOSTS EXE_NAME
+# Usage: m7live-driver.sh VM_IP KNOWN_HOSTS EXE_NAME   (env VM_DIR: the VM's directory of the binary and
+# m7step.ps1, Windows form with backslashes; VM_KEY: the SSH key for the VM)
 set -euo pipefail
-ip=$1 kh=$2 exe='C:\ra\b1w\'"$3"
-ssh_vm() { ssh -i "$HOME/.ssh/ed25519_ssh_key" -p 8022 -o UserKnownHostsFile="$kh" -o BatchMode=yes "administrator@$ip" "$@"; }
-step() { echo "== step $1"; ssh_vm "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\ra\\b1w\\m7step.ps1 -Exe '$exe' -Step $1" | tr -d '\r'; }
+ip=$1 kh=$2 dir=${VM_DIR:?set VM_DIR} exe="${VM_DIR:?}\\$3"
+ssh_vm() { ssh -i "${VM_KEY:?set VM_KEY}" -p 8022 -o UserKnownHostsFile="$kh" -o BatchMode=yes "administrator@$ip" "$@"; }
+step() { echo "== step $1"; ssh_vm "powershell -NoProfile -ExecutionPolicy Bypass -File $dir\\m7step.ps1 -Exe '$exe' -Step $1" | tr -d '\r'; }
 rdp() {
   local out
   # head -n1 inside the container: xfreerdp's /from-stdin hangs on podman's

@@ -3,7 +3,7 @@
 pod-desk's page loads two ES modules built from upstream IronRDP (`Devolutions/IronRDP`) at
 `web/IRONRDP-CLIENT-COMMIT`, plus the patches in `ironrdp/`, applied in order by `web/build-web.sh`.
 Spec v1.0 §3.2. Each patch is a `git format-patch` of one commit on the `pod-desk` branch of the local clone
-`D:\_WORK_\PodUtils\IronRDP`, and carries a `Drop-when:` line (build-web.sh refuses a patch without one).
+`$IRONRDP_DIR` (a clone of IronRDP), and carries a `Drop-when:` line (build-web.sh refuses a patch without one).
 
 | patch | id | what | the page's switch | tests | drop when |
 | --- | --- | --- | --- | --- | --- |
@@ -22,9 +22,9 @@ it there (`drawImage(VideoFrame)`), and keep the WASM compositor for the other c
 ## Working on the queue
 
 ```sh
-git -C D:/_WORK_/PodUtils/IronRDP switch pod-desk      # the queue as commits on IRONRDP-CLIENT-COMMIT
+git -C "$IRONRDP_DIR" switch pod-desk      # the queue as commits on IRONRDP-CLIENT-COMMIT
 # edit, commit (one commit per patch; fixups: git commit --fixup, then rebase --autosquash)
-git -C D:/_WORK_/PodUtils/IronRDP format-patch --zero-commit --no-signature --no-numbered \
+git -C "$IRONRDP_DIR" format-patch --zero-commit --no-signature --no-numbered \
     -o web/patches/ironrdp "$(cat web/IRONRDP-CLIENT-COMMIT)..pod-desk"   # after removing the old files
 ```
 

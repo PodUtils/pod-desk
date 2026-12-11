@@ -54,7 +54,7 @@ trap cleanup EXIT
 say "V1b(b): shared node $SHARE (tailnet 1, tag:ephemeral-worker-containers), sharee node $SHAREE (tailnet 2)"
 line=$("$BL" node-up --tailnet 1 --tag tag:ephemeral-worker-containers --host "$SHARE") || exit 1
 IP1=$(cut -f2 <<<"$line")
-on "sudo install -d -m 0700 /run/ra-v1b2 && sudo setsid -f python3 \$HOME/ra-b1f/v1b-echo.py /run/ra-v1b2/echo.sock && sleep 1 &&
+on "sudo install -d -m 0700 /run/ra-v1b2 && sudo setsid -f python3 \${RA_DIR:-\$HOME/ra-bench}/v1b-echo.py /run/ra-v1b2/echo.sock && sleep 1 &&
     sudo tailscale --socket=/run/ra-bench/$SHARE/tailscaled.sock serve --bg --https=443 --accept-app-caps ajam.dev/cap/console unix:/run/ra-v1b2/echo.sock >/dev/null &&
     for i in \$(seq 90); do ls /run/ra-bench/$SHARE/certs/*.crt >/dev/null 2>&1 && break; sleep 1; done; ls /run/ra-bench/$SHARE/certs/ 2>/dev/null | grep -c crt"
 FQDN1=$(on "sudo tailscale --socket=/run/ra-bench/$SHARE/tailscaled.sock status --json" | jq -r '.Self.DNSName | rtrimstr(".")')

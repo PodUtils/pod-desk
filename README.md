@@ -33,7 +33,7 @@ in the sender's own area (e.g. `crates/desk-session/DEPS.txt`).
 One worktree per builder, on its own branch, made from `main`:
 
 ```sh
-git -C D:/_WORK_/PodUtils/pod-desk worktree add ../pod-desk-wt/<id> -b <id> main   # b1f b1s b1w b1c
+git -C <repo> worktree add ../pod-desk-wt/<id> -b <id> main   # one per builder
 ```
 
 Never commit on `main`; B1f merges `b1s`, `b1w`, `b1c` into `main` at each milestone. Before every

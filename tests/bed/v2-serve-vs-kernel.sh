@@ -4,7 +4,7 @@
 #
 # Run on the bed inside `bed-linux.sh run` (the untagged test node in netns rabench; env RA_NETNS, RA_SOCKS):
 #   deploy/build/bed-linux.sh run --lock -- bash -s -- [REPS] < tests/bed/v2-serve-vs-kernel.sh
-# Needs ~/ra-b1f/driver/{v2-drive.mjs,node_modules/puppeteer-core} (tests/bed/v2-drive.mjs).
+# Needs $RA_DIR/driver/{v2-drive.mjs,node_modules/puppeteer-core} (tests/bed/v2-drive.mjs).
 #
 # Both sides use the kept prototype's binary (/opt/pod-desk/pod-desk), started again as a second process on
 # the prototype's desktop :51 (the kept :8460 process and its serve entry are untouched):
@@ -17,12 +17,13 @@
 # Holds /var/lock/ra-bench.lock for the whole run. Leaves nothing behind (EXIT trap; a 40 min rollback
 # timer removes the serve entry and the processes if the script dies without its trap).
 set -uo pipefail
+RA_DIR=${RA_DIR:-$HOME/ra-bench}   # the bench files on the bed (driver/, t8/, v1b-echo.py)
 REPS=${1:-2}
-OUT=$HOME/ra-b1f/v2/$(date -u +%Y%m%dT%H%M%SZ)
+OUT=$RA_DIR/v2/$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$OUT"
 FQDN=$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")')
 BED_IP=$(tailscale ip -4)
-NODE=/home/ubuntu/.nvm/versions/node/v24.22.3/bin/node
+NODE=${NODE_BIN:-$(command -v node)}   # node with puppeteer-core in $RA_DIR/driver
 X="sudo -u pdesk env DISPLAY=:51 XDG_RUNTIME_DIR=/run/user/$(id -u pdesk)"
 say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
 
@@ -100,8 +101,8 @@ one() { # profile side workload rep
   port=10460; [ "$side" = kernel ] && port=10461
   tag=$p-$side-$wl-$rep
   # shellcheck disable=SC2024  # the driver's output is ubuntu's, on purpose
-  sudo ip netns exec "$RA_NETNS" sudo -u ubuntu env HOME=/home/ubuntu \
-    "$NODE" /home/ubuntu/ra-b1f/driver/v2-drive.mjs --url "https://$FQDN:$port/?engine=upstream&size=1920x1080" \
+  sudo ip netns exec "$RA_NETNS" sudo -u "$USER" env HOME="$HOME" \
+    "$NODE" $RA_DIR/driver/v2-drive.mjs --url "https://$FQDN:$port/?engine=upstream&size=1920x1080" \
     --proxy "$RA_SOCKS" --seconds 20 --settle 8 --tag "$tag" --out "$OUT" > "$OUT/d-$tag.txt" 2>&1 &
   local drv=$!
   sleep 4; start_wl "$wl"

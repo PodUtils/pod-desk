@@ -1,10 +1,11 @@
 # B1c harness setup on a Windows RDP target that runs Devolutions Gateway (the Windows test bed).
-# Idempotent. Makes: C:\ra\b1c (harness + driver), the local user b1cv5 (Remote Desktop Users) with a random
-# password in C:\ra\b1c\b1cv5.pw (Administrators and SYSTEM only), the logon task b1c-motion, and the page at the Gateway's
+# Idempotent. Makes: -Root (harness + driver; default $env:PD_WIN_DIR), the local user b1cv5 (Remote Desktop Users) with a random
+# password in <root>\b1cv5.pw (Administrators and SYSTEM only), the logon task b1c-motion, and the page at the Gateway's
 # webapp\client\b1c\ (beside the kept h264\ client, which is not touched). Undo: win-setup.ps1 -Remove.
-param([switch]$Remove)
+param([switch]$Remove, [string]$Root = $env:PD_WIN_DIR)
 $ErrorActionPreference = 'Stop'
-$root = 'C:\ra\b1c'
+if (-not $Root) { throw 'set -Root or PD_WIN_DIR (the harness directory on the Windows bed)' }
+$root = $Root
 $web = 'C:\Program Files\Devolutions\Gateway\webapp\client\b1c'
 $user = 'b1cv5'
 if ($Remove) {

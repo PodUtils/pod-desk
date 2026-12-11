@@ -1,17 +1,18 @@
 #!/bin/bash
 # T1 (key echo through serve) and T3 (tmux survives a front restart; the tab re-attaches) on the Linux bed,
 # with the real front (a test build) behind `tailscale serve --https=10480`, Chrome through the untagged test
-# node (env from `bed-linux.sh run --lock --profile P`). Needs ~/ra-b1f/driver/t-term.mjs and
+# node (env from `bed-linux.sh run --lock --profile P`). Needs $RA_DIR/driver/t-term.mjs and
 #   POD_DESK_BIN (default ~/pod-desk-build/target/debug/pod-desk), POD_DESK_WEB (default ~/pod-desk-build/dev/web/page).
 #   deploy/build/bed-linux.sh run --lock --profile direct -- bash -s < tests/bed/t-term.sh
 set -uo pipefail
+RA_DIR=${RA_DIR:-$HOME/ra-bench}   # the bench files on the bed (driver/, t8/, v1b-echo.py)
 BIN=${POD_DESK_BIN:-$HOME/pod-desk-build/target/debug/pod-desk}
 WEB=${POD_DESK_WEB:-$HOME/pod-desk-build/dev/web/page}
 PORT=10480
 D=/run/ra-b1f-t
 FQDN=$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")')
 MACHINE=${FQDN%%.*}
-NODE=/home/ubuntu/.nvm/versions/node/v24.22.3/bin/node
+NODE=${NODE_BIN:-$(command -v node)}   # node with puppeteer-core in $RA_DIR/driver
 say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
 cleanup() {
   sudo tailscale serve --https=$PORT off >/dev/null 2>&1
@@ -39,7 +40,7 @@ start_front
 sudo tailscale serve --bg --https=$PORT --accept-app-caps ajam.dev/cap/console unix:$D/sock/front.sock >/dev/null
 say "front up: $("$BIN" version --json | jq -c '{version, commit}') at https://$FQDN:$PORT, test node $RA_NODE"
 sudo stat -c '%a %U %n' $D/sock $D/sock/front.sock
-drive() { sudo ip netns exec "$RA_NETNS" sudo -u ubuntu env HOME=/home/ubuntu "$NODE" /home/ubuntu/ra-b1f/driver/t-term.mjs \
+drive() { sudo ip netns exec "$RA_NETNS" sudo -u "$USER" env HOME="$HOME" "$NODE" $RA_DIR/driver/t-term.mjs \
   --url "https://$FQDN:$PORT/" --proxy "$RA_SOCKS" "$@" 2>&1 | tail -1; }
 rtt=$(sudo tailscale ping -c 3 "$RA_NODE_IP" 2>/dev/null | grep -o 'in [0-9]*ms' | tail -1 | tr -dc 0-9)
 say "tailscale ping RTT to the test node: ${rtt:-?} ms"

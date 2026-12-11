@@ -3,8 +3,9 @@
 # (tests/bed/v1b-echo.py) behind `tailscale serve --https=10470 --accept-app-caps ajam.dev/cap/console`,
 # called from the untagged test node (env RA_NETNS, RA_HTTP_PROXY, RA_NODE_IP from `bed-linux.sh run`), and
 # from the bed's own (tagged) tailscaled as the negative case. Pass: CapMap holds the grant's JSON.
-#   deploy/build/bed-linux.sh run -- bash -s < tests/bed/v1b-a.sh      (v1b-echo.py copied to ~/ra-b1f/ first)
+#   deploy/build/bed-linux.sh run -- bash -s < tests/bed/v1b-a.sh      (v1b-echo.py copied to $RA_DIR/ first)
 set -uo pipefail
+RA_DIR=${RA_DIR:-$HOME/ra-bench}   # the bench files on the bed (driver/, t8/, v1b-echo.py)
 FQDN=$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")')
 PORT=10470
 W=$(mktemp -d)
@@ -20,7 +21,7 @@ trap cleanup EXIT
 sudo systemd-run --quiet --on-active=10min --unit ra-rollback-b1f-v1b sh -c \
   "tailscale serve --https=$PORT off; pkill -f 'v1b-echo.py /run/ra-v1b/'; rm -rf /run/ra-v1b"
 sudo install -d -m 0700 /run/ra-v1b
-sudo setsid -f python3 "$HOME/ra-b1f/v1b-echo.py" /run/ra-v1b/echo.sock
+sudo setsid -f python3 "$RA_DIR/v1b-echo.py" /run/ra-v1b/echo.sock
 sleep 1
 sudo tailscale serve --bg --https=$PORT --accept-app-caps ajam.dev/cap/console unix:/run/ra-v1b/echo.sock >/dev/null
 say "V1b(a) bed $FQDN, serve :$PORT -> unix:/run/ra-v1b/echo.sock, AcceptAppCaps:"

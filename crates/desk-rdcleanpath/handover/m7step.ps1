@@ -1,6 +1,6 @@
 # Runs one m7live step of the desk-front test binary as SYSTEM (the front's
 # account) through a one-shot scheduled task, and prints its output. The steps
-# print no password. Usage: m7step.ps1 -Exe C:\ra\b1w\desk_front-HASH.exe -Step NAME
+# print no password. Usage: m7step.ps1 -Exe <dir>\desk_front-HASH.exe -Step NAME
 param([Parameter(Mandatory)] [string] $Exe, [Parameter(Mandatory)] [string] $Step)
 $ErrorActionPreference = 'Stop'
 $d = Split-Path $Exe

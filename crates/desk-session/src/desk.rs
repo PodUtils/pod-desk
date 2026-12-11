@@ -46,6 +46,7 @@ pub struct Shared {
     road_gen: AtomicU64,
     /// The size the client asked for (initial or layout), before the road's maximum and down-scaling.
     client_size: Mutex<Option<(u16, u16)>>,
+    idr_on_request: AtomicBool,
 }
 
 impl Shared {
@@ -68,15 +69,21 @@ impl Shared {
             road: Mutex::new((cfg_road, cfg_bounds)),
             road_gen: AtomicU64::new(0),
             client_size: Mutex::new(None),
+            idr_on_request: AtomicBool::new(false),
         }))
     }
 
     /// A road update (the session socket API's `road`): bounds move on the pipeline's next pass.
-    #[allow(dead_code)] // called by the session socket API (M2)
     pub fn set_road(&self, road: Road, bounds: Bounds) {
         *self.road.lock().unwrap() = (road, bounds);
         self.road_gen.fetch_add(1, Relaxed);
         self.wake();
+    }
+
+    /// The client asks for an IDR itself (client patch C-2, `client_caps` "idr-request"): the periodic
+    /// IDR during motion (the workaround for clients without it) is off.
+    pub fn set_idr_on_request(&self, on: bool) {
+        self.idr_on_request.store(on, Relaxed);
     }
 
     fn road(&self) -> (Road, Bounds) {
@@ -93,7 +100,7 @@ impl Shared {
         (w as u16, h as u16)
     }
 
-    fn x_size(&self) -> (u16, u16) {
+    pub(crate) fn x_size(&self) -> (u16, u16) {
         match x11rb::connect(Some(&self.cfg.display)) {
             Ok((conn, screen)) => {
                 let s = &conn.setup().roots[screen];
@@ -564,8 +571,11 @@ fn pipeline(
         {
             recent.pop_front();
         }
-        let gop_due =
-            cfg.gop_ms > 0 && damaged && recent.len() >= 5 && last_idr.elapsed() >= Duration::from_millis(cfg.gop_ms);
+        let gop_due = cfg.gop_ms > 0
+            && !sh.idr_on_request.load(Relaxed)
+            && damaged
+            && recent.len() >= 5
+            && last_idr.elapsed() >= Duration::from_millis(cfg.gop_ms);
         let idr = sh.force_idr.swap(false, Relaxed) || gop_due;
         if idr {
             last_idr = now;

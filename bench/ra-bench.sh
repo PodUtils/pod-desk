@@ -12,6 +12,8 @@
 #
 # Leaves nothing behind: an EXIT trap and a 40 min rollback timer stop the units, the serve entry and the
 # netem qdiscs. Holds the bed's bench lock (exclusive) for the whole run. Never touches :51, pdesk or :8460.
+# BIN must be built with the bench feature: cargo build --release -p pod-desk --features desk-session/proto-front
+# (the prototype's HTTP front; release binaries take connections only from the front over the session socket).
 set -uo pipefail
 BIN=${BIN:-$HOME/b1s/target/release/pod-desk}
 TAG=${TAG:-run}

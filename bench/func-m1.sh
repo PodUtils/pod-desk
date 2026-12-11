@@ -6,6 +6,8 @@
 # (2) five viewport changes 450 ms apart: the X screen ends at the last size, frames keep coming, no
 # pipeline failure; (3) an odd X size set from inside the desktop (xrandr) keeps the picture going;
 # (4) the xrandr mode list does not grow. Holds the bench lock; leaves nothing behind.
+# BIN must be built with the bench feature: cargo build --release -p pod-desk --features desk-session/proto-front
+# (the prototype's HTTP front; release binaries take connections only from the front over the session socket).
 set -uo pipefail
 BIN=${BIN:-$HOME/b1s/target/release/pod-desk}
 TAG=${TAG:-func}

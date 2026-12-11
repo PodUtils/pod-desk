@@ -22,7 +22,7 @@ use axum::routing::{get, post};
 use base64::Engine as _;
 use futures_util::{SinkExt as _, StreamExt as _};
 use ironrdp_rdcleanpath::{DetectionResult, RDCleanPathMessage, RDCleanPathPdu};
-use ironrdp_server::{ConnectionSource, IncomingConnection, TransportTls};
+use ironrdp_server::{IncomingConnection, TransportTls};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::sync::mpsc;
 use tower_http::services::ServeDir;
@@ -73,19 +73,6 @@ fn identity(ctx: &Ctx, headers: &HeaderMap) -> Option<String> {
     }
     let allow = &ctx.app.cfg.allow_users;
     (allow.is_empty() || allow.iter().any(|u| u == &login)).then_some(login)
-}
-
-pub struct WsSource {
-    pub rx: mpsc::Receiver<IncomingConnection<DuplexStream>>,
-}
-
-#[async_trait::async_trait]
-impl ConnectionSource for WsSource {
-    type Stream = DuplexStream;
-
-    async fn accept(&mut self) -> std::io::Result<Option<IncomingConnection<DuplexStream>>> {
-        Ok(self.rx.recv().await)
-    }
 }
 
 fn router(ctx: Ctx) -> Router {

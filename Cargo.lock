@@ -709,6 +709,12 @@ version = "0.1.0"
 [[package]]
 name = "desk-localapi"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "desk-mcp"

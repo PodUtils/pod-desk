@@ -34,7 +34,9 @@ NS=rabench
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 ${SSH_OPTS:-})
 
 die() { printf 'bed-linux.sh: %s\n' "$*" >&2; exit 1; }
-on() { "${SSH[@]}" "$BED" "$@"; }
+# on: no stdin (an ssh would otherwise swallow the caller's stdin); on_in: passes stdin through.
+on() { "${SSH[@]}" -n "$BED" "$@"; }
+on_in() { "${SSH[@]}" "$BED" "$@"; }
 # on_retry: a brief drop on the shared bed is retried once.
 on_retry() { on "$@" || { sleep 5; on "$@"; }; }
 
@@ -128,9 +130,9 @@ cmd_setup() {
     sudo loginctl enable-linger agent
     id agent'
   # The network part: arm the rollback first, apply, confirm over the tailnet, cancel.
-  printf '%s' "$NET_DOWN" | on 'sudo tee /usr/local/sbin/ra-b1f-net-down.sh >/dev/null && sudo chmod 0755 /usr/local/sbin/ra-b1f-net-down.sh'
-  printf '%s' "$NODE_SH" | on 'sudo tee /usr/local/sbin/ra-b1f-node.sh >/dev/null && sudo chmod 0755 /usr/local/sbin/ra-b1f-node.sh'
-  printf '%s' "$NET_UP" | on 'sudo tee /usr/local/sbin/ra-b1f-net-up.sh >/dev/null && sudo chmod 0755 /usr/local/sbin/ra-b1f-net-up.sh'
+  printf '%s' "$NET_DOWN" | on_in 'sudo tee /usr/local/sbin/ra-b1f-net-down.sh >/dev/null && sudo chmod 0755 /usr/local/sbin/ra-b1f-net-down.sh'
+  printf '%s' "$NODE_SH" | on_in 'sudo tee /usr/local/sbin/ra-b1f-node.sh >/dev/null && sudo chmod 0755 /usr/local/sbin/ra-b1f-node.sh'
+  printf '%s' "$NET_UP" | on_in 'sudo tee /usr/local/sbin/ra-b1f-net-up.sh >/dev/null && sudo chmod 0755 /usr/local/sbin/ra-b1f-net-up.sh'
   on 'sudo systemctl stop ra-rollback-b1f-net.timer 2>/dev/null; sudo systemctl reset-failed ra-rollback-b1f-net.service ra-rollback-b1f-net.timer 2>/dev/null
       sudo systemd-run --quiet --on-active=10min --unit ra-rollback-b1f-net /usr/local/sbin/ra-b1f-net-down.sh'
   on 'sudo /usr/local/sbin/ra-b1f-net-up.sh' || die "network setup failed; the rollback fires in 10 min"
@@ -197,7 +199,7 @@ cmd_node_up() {
   [ -n "$key" ] || die "the API minted no key (tailnet $tn)"
   # The key goes on stdin into a 0600 file on /run (RAM), removed as soon as `up` returns.
   local ip
-  ip=$(printf '%s' "$key" | on "sudo /usr/local/sbin/ra-b1f-node.sh up $name") \
+  ip=$(printf '%s' "$key" | on_in "sudo /usr/local/sbin/ra-b1f-node.sh up $name") \
     || { key=''; die "tailscale up failed for $name (see /run/ra-bench/$name/tailscaled.log on the bed)"; }
   key=''
   printf '%s\t%s\t%s\n' "$name" "$ip" "$tn"
@@ -235,7 +237,7 @@ cmd_run() {
   cmd_netem "$profile" >&2
   echo "test node $name $ip (tailnet $tn), profile $profile" >&2
   local q; printf -v q '%q ' "$@"
-  on "export RA_NODE=$name RA_NODE_IP=$ip RA_NETNS=$NS RA_SOCKS=socks5://127.0.0.1:1055 RA_HTTP_PROXY=http://127.0.0.1:1056 RA_TS_SOCKET=/run/ra-bench/$name/tailscaled.sock; $q"
+  on_in "export RA_NODE=$name RA_NODE_IP=$ip RA_NETNS=$NS RA_SOCKS=socks5://127.0.0.1:1055 RA_HTTP_PROXY=http://127.0.0.1:1056 RA_TS_SOCKET=/run/ra-bench/$name/tailscaled.sock; $q"
 }
 
 cmd_status() {

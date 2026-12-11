@@ -11,6 +11,8 @@ mod clip;
 mod desk;
 mod encoder;
 mod flow;
+#[allow(dead_code)] // wired in M3
+mod flow2;
 mod input;
 mod proto_web;
 mod stats;

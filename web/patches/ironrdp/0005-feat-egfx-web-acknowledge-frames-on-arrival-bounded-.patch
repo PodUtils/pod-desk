@@ -1,0 +1,491 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Azathothas <AjamX101@gmail.com>
+Date: Fri, 11 Dec 2026 15:07:37 +0545
+Subject: [PATCH] feat(egfx,web): acknowledge frames on arrival, bounded, with
+ a real queue depth (pod-desk C-4)
+
+GraphicsPipelineClient::with_ack_on_arrival(max_frames) acknowledges a frame when its EndFrame
+arrives instead of once its H.264 pictures are out, for at most max_frames frames ahead of the
+decoder, and reports the bytes still queued (held commands plus the bitmap data of held pictures)
+as queueDepth instead of "unavailable". The server's frames in flight are then not held back by
+the browser's decode time, which caps the frame rate at a long round trip; the bound keeps the
+local queue small and the queue depth lets the server see it. Web: gfxAckOnArrival(maxFrames).
+
+Drop-when: upstream reports a real queue depth and offers acknowledgement on arrival.
+---
+ crates/ironrdp-egfx/src/client/held.rs        |  15 ++
+ crates/ironrdp-egfx/src/client/mod.rs         |  89 +++++++++++-
+ .../tests/egfx/async_decode.rs                | 131 +++++++++++++++++-
+ crates/ironrdp-web/src/session.rs             |  19 +++
+ .../iron-remote-desktop-rdp/src/main.ts       |  10 ++
+ 5 files changed, 258 insertions(+), 6 deletions(-)
+
+diff --git a/crates/ironrdp-egfx/src/client/held.rs b/crates/ironrdp-egfx/src/client/held.rs
+index 6ebc3a14..e5016aca 100644
+--- a/crates/ironrdp-egfx/src/client/held.rs
++++ b/crates/ironrdp-egfx/src/client/held.rs
+@@ -83,6 +83,8 @@ pub(super) struct HeldPicture {
+     pub(super) frames: Vec<Option<DecoderResult<DecodedPicture>>>,
+     pub(super) waiting_since: Option<MonotonicInstant>,
+     pub(super) flushed: bool,
++    /// The size of the update's bitmap data, counted in the queue depth (pod-desk C-4).
++    pub(super) wire_bytes: usize,
+ }
+ 
+ /// What a held H.264 update paints once its pictures are out.
+@@ -141,6 +143,8 @@ pub(super) struct HeldQueue {
+     /// INVARIANT: the encoded size of the held `Held::Pdu` commands, plus the size of the region
+     /// rectangles of the held pictures.
+     command_bytes: usize,
++    /// INVARIANT: the bitmap data size of the held pictures (pod-desk C-4).
++    picture_wire_bytes: usize,
+     pictures: PictureCharges,
+ }
+ 
+@@ -210,12 +214,14 @@ impl HeldQueue {
+     pub(super) fn push_picture(&mut self, picture: HeldPicture) {
+         self.pictures.hold(&picture);
+         self.command_bytes += picture.rectangle_bytes();
++        self.picture_wire_bytes += picture.wire_bytes;
+         self.commands.push_back(Held::Picture(picture));
+     }
+ 
+     pub(super) fn push_picture_front(&mut self, picture: HeldPicture) {
+         self.pictures.hold(&picture);
+         self.command_bytes += picture.rectangle_bytes();
++        self.picture_wire_bytes += picture.wire_bytes;
+         self.commands.push_front(Held::Picture(picture));
+     }
+ 
+@@ -236,6 +242,7 @@ impl HeldQueue {
+             Held::Picture(picture) => {
+                 self.pictures.release(picture);
+                 self.command_bytes -= picture.rectangle_bytes();
++                self.picture_wire_bytes -= picture.wire_bytes;
+             }
+             Held::Pdu(pdu) => {
+                 if ends_stream(pdu) {
+@@ -328,6 +335,14 @@ impl HeldQueue {
+         }
+     }
+ 
++    /// The bytes received and not processed yet: the held commands and the bitmap data of the held
++    /// pictures, the queue depth a frame acknowledgement reports ([MS-RDPEGFX] 2.2.2.13; pod-desk C-4).
++    ///
++    /// [MS-RDPEGFX]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/
++    pub(super) fn queued_bytes(&self) -> usize {
++        self.command_bytes + self.picture_wire_bytes
++    }
++
+     /// Whether the held commands retain more than their budget.
+     pub(super) fn over_budget(&self) -> bool {
+         MAX_HELD_COMMANDS < self.commands.len()
+diff --git a/crates/ironrdp-egfx/src/client/mod.rs b/crates/ironrdp-egfx/src/client/mod.rs
+index 978b35ac..8556d232 100644
+--- a/crates/ironrdp-egfx/src/client/mod.rs
++++ b/crates/ironrdp-egfx/src/client/mod.rs
+@@ -59,7 +59,7 @@
+ //! [3.3.5.17]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/df29d040-f74b-4002-92ed-f0903b8402c3
+ 
+ use std::collections::btree_map::Entry;
+-use std::collections::{BTreeMap, BTreeSet};
++use std::collections::{BTreeMap, BTreeSet, VecDeque};
+ 
+ use ironrdp_core::{Decode as _, MonotonicInstant, ReadCursor, impl_as_any};
+ use ironrdp_dvc::{DvcClientProcessor, DvcMessage, DvcProcessor};
+@@ -492,6 +492,14 @@ pub struct GraphicsPipelineClient {
+     dropped_updates: u64,
+     /// Pictures were given up since [`Self::take_redraw_request`] last ran (pod-desk C-2).
+     redraw_requested: bool,
++    /// At most this many frames are acknowledged on arrival, ahead of their pictures
++    /// ([`Self::with_ack_on_arrival`]; pod-desk C-4).
++    ack_on_arrival: Option<usize>,
++    /// The frames acknowledged on arrival whose `EndFrame` is still held, oldest first.
++    acked_on_arrival: VecDeque<u32>,
++    /// The `EndFrame`s held without an acknowledgement on arrival: while there is one, later frames are
++    /// not acknowledged on arrival either, so acknowledgements stay in frame order.
++    held_unacked_end_frames: usize,
+ 
+     decompressor: zgfx::Decompressor,
+     decompressed_buffer: Vec<u8>,
+@@ -544,6 +552,9 @@ impl GraphicsPipelineClient {
+             rfx_tiles: RfxTileDecoder::new(),
+             dropped_updates: 0,
+             redraw_requested: false,
++            ack_on_arrival: None,
++            acked_on_arrival: VecDeque::new(),
++            held_unacked_end_frames: 0,
+             decompressor: zgfx::Decompressor::new(),
+             decompressed_buffer: Vec::new(),
+             state: ClientState::WaitingForConfirm,
+@@ -667,6 +678,8 @@ impl GraphicsPipelineClient {
+     fn restart_channel_state(&mut self) {
+         // Pending pictures are discarded with the decoders reset below.
+         self.held.clear();
++        self.acked_on_arrival.clear();
++        self.held_unacked_end_frames = 0;
+         self.surfaces.clear();
+         // The compositor reset below drops their budget charge with everything else.
+         self.avc444_frames.clear();
+@@ -774,6 +787,24 @@ impl GraphicsPipelineClient {
+         self.release_held(Some(now))
+     }
+ 
++    /// Acknowledges a frame when its `EndFrame` arrives rather than once its H.264 pictures are out,
++    /// for at most `max_frames` frames ahead of the pictures, and reports the bytes still queued in
++    /// every acknowledgement (`queueDepth`, [MS-RDPEGFX] 2.2.2.13) instead of "unavailable".
++    ///
++    /// The server limits the frames it has in flight, so a client that acknowledges only once a
++    /// picture is out holds the server back by its decode time on top of the round trip; at a long
++    /// round trip that caps the frame rate. Acknowledging on arrival takes the decode time out of the
++    /// loop, while `max_frames` bounds what queues up here, and the queue depth lets the server see
++    /// it. Past `max_frames`, frames are acknowledged once their pictures are out, as without it.
++    /// `0` turns it off (pod-desk C-4).
++    ///
++    /// [MS-RDPEGFX]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/
++    #[must_use]
++    pub fn with_ack_on_arrival(mut self, max_frames: usize) -> Self {
++        self.ack_on_arrival = (max_frames != 0).then_some(max_frames);
++        self
++    }
++
+     /// Waits for asynchronous H.264 decoding as `timeouts` sets, instead of [`DecodeTimeouts::default`].
+     #[must_use]
+     pub fn with_decode_timeouts(mut self, timeouts: DecodeTimeouts) -> Self {
+@@ -994,12 +1025,49 @@ impl GraphicsPipelineClient {
+             return Ok(Vec::new());
+         }
+         if !self.held.is_empty() {
++            let early_ack = match &pdu {
++                GfxPdu::EndFrame(end) => self.ack_on_arrival(end.frame_id),
++                _ => None,
++            };
+             self.hold(pdu)?;
+-            return Ok(Vec::new());
++            return Ok(early_ack.into_iter().collect());
+         }
+         self.apply_pdu(pdu)
+     }
+ 
++    /// The acknowledgement of `frame_id`, whose `EndFrame` is about to be held, when it is
++    /// acknowledged on arrival ([`Self::with_ack_on_arrival`]).
++    fn ack_on_arrival(&mut self, frame_id: u32) -> Option<DvcMessage> {
++        let max_frames = self.ack_on_arrival?;
++        if max_frames <= self.acked_on_arrival.len() || 0 < self.held_unacked_end_frames {
++            self.held_unacked_end_frames += 1;
++            return None;
++        }
++        self.acked_on_arrival.push_back(frame_id);
++        // Every frame whose EndFrame arrived: those applied, and those acknowledged ahead of it.
++        let ahead = u32::try_from(self.acked_on_arrival.len()).unwrap_or(u32::MAX);
++        trace!(frame_id, "Sending FrameAcknowledge on arrival");
++        let ack: DvcMessage = Box::new(GfxPdu::FrameAcknowledge(FrameAcknowledgePdu {
++            queue_depth: self.queue_depth(),
++            frame_id,
++            total_frames_decoded: self.total_frames_decoded.wrapping_add(ahead),
++        }));
++        Some(ack)
++    }
++
++    /// The `queueDepth` of a frame acknowledgement: the bytes queued here with
++    /// [`Self::with_ack_on_arrival`], else "unavailable". The value 0 means "unavailable"
++    /// ([MS-RDPEGFX] 2.2.2.13), so an empty queue is reported as 1 byte.
++    ///
++    /// [MS-RDPEGFX]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/
++    fn queue_depth(&self) -> QueueDepth {
++        if self.ack_on_arrival.is_none() {
++            return QueueDepth::Unavailable;
++        }
++        let bytes = u32::try_from(self.held.queued_bytes()).unwrap_or(u32::MAX);
++        QueueDepth::AvailableBytes(bytes.clamp(1, 0xFFFF_FFFE))
++    }
++
+     fn apply_pdu(&mut self, pdu: GfxPdu) -> PduResult<Vec<DvcMessage>> {
+         match pdu {
+             GfxPdu::CapabilitiesConfirm(confirm) => {
+@@ -1636,6 +1704,7 @@ impl GraphicsPipelineClient {
+             frames: vec![returned],
+             waiting_since: None,
+             flushed: false,
++            wire_bytes: bitmap_data.len(),
+         });
+         Ok(())
+     }
+@@ -1844,6 +1913,7 @@ impl GraphicsPipelineClient {
+             frames,
+             waiting_since: None,
+             flushed: false,
++            wire_bytes: bitmap_data.len(),
+         });
+         Ok(())
+     }
+@@ -2543,11 +2613,20 @@ impl GraphicsPipelineClient {
+ 
+         self.handler.on_frame_complete(frame_id);
+ 
++        // Acknowledged when it arrived (pod-desk C-4).
++        if self.releasing && self.acked_on_arrival.front() == Some(&frame_id) {
++            self.acked_on_arrival.pop_front();
++            return Ok(Vec::new());
++        }
++        if self.releasing {
++            self.held_unacked_end_frames = self.held_unacked_end_frames.saturating_sub(1);
++        }
++
+         // Per [3.3.5.12]: client MUST send FrameAcknowledge after EndFrame.
+-        // QueueDepth counts queued bytes, not decoded/queued frames. This client
+-        // does not measure queued bytes, so report Unavailable (not Suspend).
++        // QueueDepth counts queued bytes, not decoded/queued frames. Without ack on arrival
++        // this client does not report them, so it reports Unavailable (not Suspend).
+         let ack = GfxPdu::FrameAcknowledge(FrameAcknowledgePdu {
+-            queue_depth: QueueDepth::Unavailable,
++            queue_depth: self.queue_depth(),
+             frame_id,
+             total_frames_decoded: self.total_frames_decoded,
+         });
+diff --git a/crates/ironrdp-testsuite-core/tests/egfx/async_decode.rs b/crates/ironrdp-testsuite-core/tests/egfx/async_decode.rs
+index 22f258ac..93cb2d11 100644
+--- a/crates/ironrdp-testsuite-core/tests/egfx/async_decode.rs
++++ b/crates/ironrdp-testsuite-core/tests/egfx/async_decode.rs
+@@ -13,7 +13,7 @@ use ironrdp_egfx::decode::{
+ };
+ use ironrdp_egfx::pdu::{
+     Avc420Region, CacheToSurfacePdu, CapabilitiesConfirmPdu, CapabilitiesV107Flags, CapabilitySet, Codec1Type, Color,
+-    CreateSurfacePdu, DeleteSurfacePdu, EndFramePdu, GfxPdu, MapSurfaceToOutputPdu, PixelFormat, Point,
++    CreateSurfacePdu, DeleteSurfacePdu, EndFramePdu, GfxPdu, MapSurfaceToOutputPdu, PixelFormat, Point, QueueDepth,
+     ResetGraphicsPdu, SolidFillPdu, StartFramePdu, SurfaceToCachePdu, Timestamp, WireToSurface1Pdu,
+     encode_avc420_bitmap_stream,
+ };
+@@ -983,3 +983,132 @@ fn a_failed_picture_asks_for_a_redraw() {
+ 
+     assert!(client.take_redraw_request());
+ }
++
++/// An active client acknowledging up to `max_frames` frames on arrival (pod-desk C-4).
++fn early_ack_client(log: &Log, decoder: Box<dyn H264Decoder>, max_frames: usize) -> GraphicsPipelineClient {
++    let mut client = GraphicsPipelineClient::new(Box::new(LoggingHandler(log.clone())), Some(decoder))
++        .with_decode_timeouts(DecodeTimeouts::new(FLUSH_AFTER, GIVE_UP_AFTER))
++        .with_ack_on_arrival(max_frames);
++    client.start(0).expect("capabilities advertisement");
++    send(&mut client, &[confirm(), create_surface(1)]);
++    log.take();
++    client
++}
++
++/// Processes `pdus` and returns each acknowledgement sent as (frame, queue depth, total frames decoded).
++fn send_acks(client: &mut GraphicsPipelineClient, pdus: &[GfxPdu]) -> Vec<(u32, QueueDepth, u32)> {
++    let mut acks = Vec::new();
++    for pdu in pdus {
++        let messages = client
++            .process(0, &wrap_uncompressed(&encode_vec(pdu).expect("encodable PDU")))
++            .expect("the client should accept the PDU");
++        acks.extend(messages.iter().filter_map(|message| {
++            let buf = encode_vec(message.as_ref()).expect("encodable message");
++            match GfxPdu::decode(&mut ReadCursor::new(&buf)).expect("a graphics PDU") {
++                GfxPdu::FrameAcknowledge(ack) => Some((ack.frame_id, ack.queue_depth, ack.total_frames_decoded)),
++                _ => None,
++            }
++        }));
++    }
++    acks
++}
++
++fn frame(frame_id: u32) -> [GfxPdu; 3] {
++    [
++        start_frame(frame_id),
++        avc420(u8::try_from(frame_id).unwrap()),
++        end_frame(frame_id),
++    ]
++}
++
++/// With ack on arrival, frames are acknowledged when their EndFrame arrives, up to the bound, with
++/// the bytes still queued; past the bound, once their pictures are out; never twice (pod-desk C-4).
++// oracle: spec MS-RDPEGFX 3.3.5.12 (one FrameAcknowledge per EndFrame) and 2.2.2.13 (queueDepth is
++// the unprocessed bytes, 0 = unavailable); mutant acks past the bound, or a frame acknowledged twice
++#[test]
++fn frames_are_acknowledged_on_arrival_up_to_the_bound() {
++    let log = Log::default();
++    let decoder = AsyncDecoder::new(&log);
++    let mut client = early_ack_client(&log, Box::new(decoder.clone()), 2);
++
++    let mut on_arrival = Vec::new();
++    for frame_id in 1..=3 {
++        on_arrival.extend(send_acks(&mut client, &frame(frame_id)));
++    }
++    for _ in 1..=3 {
++        decoder.finish_next();
++    }
++    let once_decoded = poll(&mut client, at(0));
++
++    assert_eq!(on_arrival.iter().map(|ack| ack.0).collect::<Vec<_>>(), [1, 2]);
++    assert_eq!(
++        on_arrival.iter().map(|ack| ack.2).collect::<Vec<_>>(),
++        [1, 2],
++        "EndFrames seen"
++    );
++    for (_, depth, _) in &on_arrival {
++        assert!(
++            matches!(depth, QueueDepth::AvailableBytes(bytes) if *bytes > 1),
++            "{depth:?}"
++        );
++    }
++    assert_eq!(once_decoded, vec![3]);
++    assert_eq!(client.total_frames_decoded(), 3);
++}
++
++/// Without ack on arrival, frames are acknowledged once their pictures are out, with the queue
++/// depth unavailable, as upstream does.
++// oracle: mutant ack on arrival on by default
++#[test]
++fn without_ack_on_arrival_frames_wait_for_their_pictures() {
++    let log = Log::default();
++    let decoder = AsyncDecoder::new(&log);
++    let mut client = active_client(&log, Box::new(decoder.clone()));
++
++    let on_arrival = send_acks(&mut client, &frame(1));
++    decoder.finish_next();
++    let once_decoded = poll(&mut client, at(0));
++
++    assert!(on_arrival.is_empty());
++    assert_eq!(once_decoded, vec![1]);
++}
++
++/// A frame acknowledged on arrival whose picture is given up is not acknowledged again, and the
++/// bound frees up for later frames (pod-desk C-4).
++// oracle: mutant early-acked frames counted forever after a give-up
++#[test]
++fn a_given_up_frame_acknowledged_on_arrival_is_not_acknowledged_again() {
++    let log = Log::default();
++    let mut client = early_ack_client(&log, Box::new(SilentDecoder(log.clone())), 1);
++
++    let first = send_acks(&mut client, &frame(1));
++    poll(&mut client, at(0));
++    let at_deadline = poll(&mut client, at(0) + GIVE_UP_AFTER);
++    let second = send_acks(&mut client, &frame(2));
++
++    assert_eq!(first.iter().map(|ack| ack.0).collect::<Vec<_>>(), [1]);
++    assert_eq!(at_deadline, Vec::<u32>::new());
++    assert_eq!(second.iter().map(|ack| ack.0).collect::<Vec<_>>(), [2]);
++}
++
++/// Once a frame waits for its pictures to be acknowledged (past the bound), later frames are not
++/// acknowledged on arrival either, so acknowledgements stay in frame order (pod-desk C-4).
++// oracle: Windows Server 2022 ends the session ("graphics subsystem is in an error state") when a
++// later frame is acknowledged before an earlier one; mutant later frames acked on arrival past a held one
++#[test]
++fn acknowledgements_on_arrival_stay_in_frame_order() {
++    let log = Log::default();
++    let decoder = AsyncDecoder::new(&log);
++    let mut client = early_ack_client(&log, Box::new(decoder.clone()), 1);
++
++    let mut acks: Vec<u32> = send_acks(&mut client, &frame(1)).iter().map(|ack| ack.0).collect();
++    acks.extend(send_acks(&mut client, &frame(2)).iter().map(|ack| ack.0));
++    decoder.finish_next();
++    acks.extend(poll(&mut client, at(0)));
++    acks.extend(send_acks(&mut client, &frame(3)).iter().map(|ack| ack.0));
++    decoder.finish_next();
++    decoder.finish_next();
++    acks.extend(poll(&mut client, at(0)));
++
++    assert_eq!(acks, [1, 2, 3]);
++}
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index 216afc3c..69f32e19 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -138,6 +138,7 @@ struct SessionBuilderInner {
+     legacy_graphics: bool,
+     gfx_h264: bool,
+     gfx_thin_client: bool,
++    gfx_ack_on_arrival: usize,
+     outbound_message_size_limit: Option<usize>,
+     performance_flags: Option<PerformanceFlags>,
+     desktop_scale_factor: Option<u32>,
+@@ -200,6 +201,7 @@ impl Default for SessionBuilderInner {
+             legacy_graphics: false,
+             gfx_h264: false,
+             gfx_thin_client: false,
++            gfx_ack_on_arrival: 0,
+             outbound_message_size_limit: None,
+             performance_flags: None,
+             desktop_scale_factor: None,
+@@ -408,6 +410,17 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             |legacy_graphics: bool| { self.0.borrow_mut().legacy_graphics = legacy_graphics };
+             |gfx_h264: bool| { self.0.borrow_mut().gfx_h264 = gfx_h264 };
+             |gfx_thin_client: bool| { self.0.borrow_mut().gfx_thin_client = gfx_thin_client };
++            |gfx_ack_on_arrival: f64| {
++                // The frames acknowledged ahead of their pictures (pod-desk C-4); 0 or an invalid value turns it off.
++                let frames = if (0.0..=1024.0).contains(&gfx_ack_on_arrival) {
++                    #[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
++                    { gfx_ack_on_arrival as usize }
++                } else {
++                    warn!(gfx_ack_on_arrival, "Invalid gfx_ack_on_arrival; acknowledging frames once decoded");
++                    0
++                };
++                self.0.borrow_mut().gfx_ack_on_arrival = frames;
++            };
+             |outbound_message_size_limit: f64| {
+                 let limit = if outbound_message_size_limit >= 0.0 && outbound_message_size_limit <= f64::from(u32::MAX) {
+                     #[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+@@ -859,6 +872,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+ 
+         let gfx_h264 = self.0.borrow().gfx_h264;
+         let gfx_thin_client = self.0.borrow().gfx_thin_client;
++        let gfx_ack_on_arrival = self.0.borrow().gfx_ack_on_arrival;
+         let h264 = if gfx_h264 && !legacy_graphics {
+             crate::h264::supported_codec().await
+         } else {
+@@ -888,6 +902,7 @@ impl iron_remote_desktop::SessionBuilder for SessionBuilder {
+             legacy_graphics,
+             h264: h264.map(|codec| (codec, input_events_tx.clone())),
+             gfx_thin_client,
++            gfx_ack_on_arrival,
+             rail,
+         }))
+         .await?;
+@@ -2695,6 +2710,8 @@ struct ConnectParams {
+     h264: Option<(&'static str, mpsc::UnboundedSender<RdpInputEvent>)>,
+     /// `AVC_THIN_CLIENT` in the version 10.3 and later sets when H.264 is offered ([`with_avc_thin_client`]).
+     gfx_thin_client: bool,
++    /// Frames acknowledged on arrival, ahead of their H.264 pictures (pod-desk C-4); 0 for none.
++    gfx_ack_on_arrival: usize,
+     /// The RAIL channel of a RemoteApp session.
+     rail: Option<RailClient>,
+ }
+@@ -2991,6 +3008,7 @@ async fn connect(
+         legacy_graphics,
+         h264,
+         gfx_thin_client,
++        gfx_ack_on_arrival,
+         rail,
+     }: ConnectParams,
+ ) -> Result<(connector::ConnectionResult, WebSocket, BytesMut), IronError> {
+@@ -3043,6 +3061,7 @@ async fn connect(
+                     Some(h264_decoder()),
+                 )
+                 .with_h264_decoder_factory(Box::new(move || Some(h264_decoder())))
++                .with_ack_on_arrival(gfx_ack_on_arrival)
+             }
+             None => graphics_pipeline_without_h264(),
+         };
+diff --git a/web-client/iron-remote-desktop-rdp/src/main.ts b/web-client/iron-remote-desktop-rdp/src/main.ts
+index fe1ca0e4..563d6304 100644
+--- a/web-client/iron-remote-desktop-rdp/src/main.ts
++++ b/web-client/iron-remote-desktop-rdp/src/main.ts
+@@ -186,6 +186,16 @@ export function gfxThinClient(enable: boolean): Extension {
+     return new Extension('gfx_thin_client', enable);
+ }
+ 
++/**
++ * With `gfxH264`: acknowledge each graphics frame when it arrives instead of once the browser decoded its pictures, for
++ * at most `maxFrames` frames ahead of the decoder, and report the bytes still queued (`queueDepth`) in every
++ * acknowledgement. The server's frames in flight are then not held back by the decode time, which matters at a long
++ * round trip; `maxFrames` bounds the local queue. `0` (the default) acknowledges once decoded.
++ */
++export function gfxAckOnArrival(maxFrames: number): Extension {
++    return new Extension('gfx_ack_on_arrival', maxFrames);
++}
++
+ /**
+  * The `performanceFlags` of the Extended Info Packet (MS-RDPBCGR 2.2.1.11.1.1.1), such as
+  * 0x1 to leave out the wallpaper or 0x20 to leave out the cursor shadow on a slow link.

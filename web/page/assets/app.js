@@ -129,10 +129,19 @@ async function connectOnce() {
         .withProxyAddress(ws.href)
         .withAuthToken(ticket)
         .withDesktopSize(size)
-        .withExtension(rdp.credentialsCallback(() => ({ username: user, password: 'ticket' })))
+        .withExtension(rdp.credentialsCallback(() => ({ username: me.login || 'agent', password: 'ticket' })))
         .withExtension(rdp.displayControl(true));
     if (rdp.gfxH264) b.withExtension(rdp.gfxH264(true));
-    if (rdp.audioPlayback) b.withExtension(rdp.audioPlayback(onAudio));
+    // The client fork's options (web/patches/README.md): Windows (TermService) wants AVC_THIN_CLIENT (C-1);
+    // a pod-desk session acknowledges frames on arrival, at most 4 ahead of the decoder (C-4).
+    if (me.os === 'windows') { if (rdp.gfxThinClient) b.withExtension(rdp.gfxThinClient(true)); }
+    else if (rdp.gfxAckOnArrival) b.withExtension(rdp.gfxAckOnArrival(4));
+    // Compressed audio (C-5) when the fork has it and the browser decodes it; else the PCM player below.
+    if (rdp.audioCodecs && rdp.supportedAudioCodecs && rdp.AudioPlayer && rdp.audioPlayback) {
+        if (!audioCtx) audioCtx = new AudioContext({ latencyHint: 'interactive' });
+        b.withExtension(rdp.audioCodecs(await rdp.supportedAudioCodecs()));
+        b.withExtension(rdp.audioPlayback(new rdp.AudioPlayer(audioCtx).callback));
+    } else if (rdp.audioPlayback) b.withExtension(rdp.audioPlayback(onAudio));
     const session = await ui.connect(b.build());
     stats.state = 'connected'; stats.connects++; stats.connectedAt = Date.now();
     setStatus('');

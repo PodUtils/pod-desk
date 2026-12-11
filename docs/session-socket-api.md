@@ -1,4 +1,4 @@
-# The session socket API (front -> session), draft for the phase 1 week-2 freeze
+# The session socket API (front -> session): FROZEN v1 (B1s and B1f, 2026-12-11)
 
 Between `pod-desk front` (root) and `pod-desk session` (one per Linux user, fleet: `agent`). Spec v1.0 §3.1
 ("the front hands a desktop connection to the session"). Starting point: B1s's proposal (status/B1s.md);
@@ -47,7 +47,11 @@ their status files; changes after that bump `v`.
   hand-off. A front restart therefore does not end an open desktop connection (the session holds the stream);
   the restarted front has no dup, and its re-check resumes when the page reconnects.
 
-## Open points for the freeze
+## Settled at the freeze
+
+`client_caps` values the session acts on: `idr-request` (C-2), `decoder-reset`; others are ignored.
+
+## Open points (settled)
 
 1. B1s: `tokio-tungstenite` over the fd (server role, `WebSocketStream::from_raw_socket`) is fine for the
    session; the front does not use it for the hand-off phase.

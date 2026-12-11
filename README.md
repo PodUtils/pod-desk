@@ -6,7 +6,7 @@ machine itself behind `tailscale serve` on a Unix socket. Identity is the tailne
 `experiments/pod-desk-proto/`, report `research/pod-desk-ironrdp-server.md`); the design is vps-setup's
 `docs/proposals/remote-access-spec.md` v1.0 (§3, §4, §7.2).
 
-Local repository until M2 (then `PodUtils/pod-desk`).
+Repository: https://github.com/PodUtils/pod-desk (from M2; before it, a local repository).
 
 ## Layout and owners
 

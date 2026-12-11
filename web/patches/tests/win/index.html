@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B1c client test harness</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1e1e1e; color: #ddd; font: 14px system-ui, sans-serif; }
+  #login { max-width: 440px; margin: 40px auto; padding: 20px; background: #2b2b2b; border-radius: 8px; }
+  #login h1 { font-size: 18px; margin: 0 0 6px; }
+  #login p { margin: 0 0 14px; color: #aaa; font-size: 12px; }
+  fieldset { border: 1px solid #444; border-radius: 6px; margin: 0 0 12px; padding: 8px 12px; }
+  legend { color: #aaa; font-size: 12px; }
+  label { display: block; margin: 6px 0; }
+  label input[type=text], label input[type=password], label select { width: 100%; box-sizing: border-box; padding: 6px; background: #1e1e1e; color: #eee; border: 1px solid #555; border-radius: 4px; }
+  label.inline { display: inline-block; margin-right: 14px; }
+  button { padding: 8px 16px; border: 0; border-radius: 4px; background: #3a7bd5; color: #fff; cursor: pointer; }
+  #status { margin-top: 10px; min-height: 1.2em; font-size: 12px; color: #fc6; white-space: pre-wrap; }
+  #screen { display: none; position: fixed; inset: 0; }
+  #bar { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 10; display: none; gap: 6px; padding: 3px 8px; background: rgba(0,0,0,.6); border-radius: 0 0 6px 6px; font-size: 12px; }
+  #bar button { padding: 2px 8px; font-size: 12px; }
+  #stats { color: #9c9; }
+</style>
+</head>
+<body>
+<div id="login">
+  <h1>Remote desktop (RDP, H.264 in the browser)</h1>
+  <p>IronRDP compiled to WebAssembly, H.264 decoded by the browser (WebCodecs). The RDP stream goes through this host's Devolutions Gateway (RDCleanPath).</p>
+  <form id="form" autocomplete="off">
+    <fieldset><legend>Gateway session token (minted on this host by mint-token.mjs)</legend>
+      <label>Token <input type="password" id="sessionToken"></label>
+    </fieldset>
+    <fieldset><legend>Windows logon</legend>
+      <label>RDP target (host:port, as seen from the gateway) <input type="text" id="target" value="127.0.0.1:3389"></label>
+      <label>User <input type="text" id="rdpUser" value="b1cv5"></label>
+      <label>Password <input type="password" id="rdpPass"></label>
+    </fieldset>
+    <fieldset><legend>Options</legend>
+      <label>Engine (sub-directory with the two modules) <input type="text" id="engine" value="upstream"></label>
+      <label class="inline"><input type="checkbox" id="h264" checked> H.264</label>
+      <label class="inline"><input type="checkbox" id="audio" checked> Audio</label>
+      <label class="inline"><input type="checkbox" id="hidpi"> Physical pixels (HiDPI)</label>
+      <label class="inline"><input type="checkbox" id="thin"> gfxThinClient (C-1)</label>
+      <label>gfxAckOnArrival frames (C-4, 0 = off) <input type="text" id="ack" value="0"></label>
+      <label>audioCodecs (C-5, e.g. opus,mp4a.40.2; empty = PCM) <input type="text" id="codecs" value=""></label>
+      <label>Size <select id="size">
+        <option value="window">this window</option>
+        <option value="1920x1080">1920x1080</option>
+        <option value="1280x720">1280x720</option>
+        <option value="2560x1440">2560x1440</option>
+      </select></label>
+    </fieldset>
+    <button type="submit" id="connect">Connect</button>
+  </form>
+  <div id="status"></div>
+</div>
+<div id="bar">
+  <button id="btnCad">Ctrl+Alt+Del</button>
+  <button id="btnMeta">Win</button>
+  <button id="btnFit">Fit</button>
+  <button id="btnReal">1:1</button>
+  <button id="btnFull">Fullscreen</button>
+  <button id="btnEnd">Disconnect</button>
+  <span id="stats"></span>
+</div>
+<div id="screen"></div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -66,7 +66,7 @@ pub fn router<W: WhoisSource + 'static>(app: Arc<App<W>>) -> Router {
         .route("/api/tabs/{id}", delete(tabs_delete::<W>))
         .route("/api/stats", get(stats::<W>))
         .route("/term", term_route::<W>())
-        .route("/rdp", get(not_yet))
+        .route("/rdp", rdp_route::<W>())
         .route("/healthz", get(|| async { "ok" }));
     Router::new()
         .merge(api)
@@ -102,7 +102,7 @@ pub(crate) async fn caller<W: WhoisSource>(app: &App<W>, headers: &HeaderMap) ->
     r
 }
 
-async fn road_of<W>(app: &App<W>, ip: std::net::IpAddr) -> &'static str {
+pub(crate) async fn road_of<W>(app: &App<W>, ip: std::net::IpAddr) -> &'static str {
     match app.localapi.status().await {
         Ok(st) => st
             .peer_by_ip(ip)
@@ -227,6 +227,15 @@ async fn stats<W: WhoisSource>(State(app): State<Arc<App<W>>>, headers: HeaderMa
 }
 
 #[cfg(target_os = "linux")]
+fn rdp_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
+    get(crate::rdp::handler::<W>)
+}
+#[cfg(not(target_os = "linux"))]
+fn rdp_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
+    get(not_yet)
+}
+
+#[cfg(target_os = "linux")]
 fn term_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
     get(crate::term::handler::<W>)
 }
@@ -235,6 +244,7 @@ fn term_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App
     get(not_yet)
 }
 
+#[cfg(not(target_os = "linux"))]
 async fn not_yet() -> Response {
     (StatusCode::NOT_IMPLEMENTED, "not built yet (M2)").into_response()
 }

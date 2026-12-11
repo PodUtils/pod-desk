@@ -5,6 +5,8 @@ pub mod config;
 pub mod guard;
 pub mod identity;
 pub mod lane_ticket;
+#[cfg(target_os = "linux")]
+pub mod rdp;
 pub mod server;
 pub mod tabs;
 #[cfg(target_os = "linux")]

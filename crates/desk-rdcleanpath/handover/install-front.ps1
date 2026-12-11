@@ -33,7 +33,8 @@ param(
   [string] $Sha256,
   # This node's tailnet name (front.toml `machine`); the origin is https://<Machine>.<TailnetDomain>.
   [Parameter(Mandatory)] [string] $Machine,
-  [string] $TailnetDomain = 'scylla-bebop.ts.net',
+  # Empty: taken from `tailscale status --json` (MagicDNSSuffix) of this node.
+  [string] $TailnetDomain = '',
   [string] $SessionUser = 'agent',
   [int] $ServeHttpsPort = 443,
   [int] $LanePort = 8460,
@@ -59,6 +60,10 @@ $Conf = Join-Path $Data 'front.toml'
 $Svc = 'pod-desk-front'
 $Rule = 'pod-desk relay lane (tailnet only)'
 $Ts = 'C:\Program Files\Tailscale\tailscale.exe'
+if (-not $TailnetDomain) {
+  $TailnetDomain = ((& $Ts status --json 2>$null | Out-String | ConvertFrom-Json).MagicDNSSuffix)
+  if (-not $TailnetDomain) { throw 'no -TailnetDomain and no MagicDNSSuffix from tailscale status --json' }
+}
 $Origin = "https://$Machine.$TailnetDomain"
 $drift = New-Object System.Collections.Generic.List[string]
 

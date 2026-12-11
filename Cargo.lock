@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "desk-front"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -732,11 +732,16 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ironrdp-rdcleanpath",
+ "libc",
  "rand 0.9.5",
  "rustls",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "toml",
  "tower",
  "tower-http",
@@ -747,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "desk-localapi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -757,11 +762,11 @@ dependencies = [
 
 [[package]]
 name = "desk-mcp"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "desk-rdcleanpath"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-util",
  "ironrdp-rdcleanpath",
@@ -776,11 +781,11 @@ dependencies = [
 
 [[package]]
 name = "desk-relay"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "desk-session"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -814,7 +819,7 @@ dependencies = [
 
 [[package]]
 name = "desk-term"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "tokio",
@@ -2513,7 +2518,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "pod-desk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "desk-front",

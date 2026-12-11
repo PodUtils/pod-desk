@@ -10,7 +10,9 @@
 # - packs pod-desk-VERSION-linux-amd64.tar.gz (bin/pod-desk, share/pod-desk/web/) and SHA256SUMS in OUT_DIR
 #   (default ~/pod-desk-build/out/VERSION), and prints the SHA-256 lines. Layout: docs/install-desk.md §1.
 #
-# The Windows zip (cargo xwin) is not built here yet: see deploy/build/README.md.
+# With WINDOWS=1 it also builds pod-desk.exe (cargo xwin, x86_64-pc-windows-msvc) and packs
+# pod-desk-VERSION-windows-amd64.zip (pod-desk.exe, web\). XWIN_ACCEPT_LICENSE=1 is set for that step: the
+# operator accepted Microsoft's CRT/Windows SDK licence for cargo-xwin on 2026-12-11.
 set -euo pipefail
 BUNDLE=${1:?bundle} COMMIT=${2:?commit} VER=${3:?version}
 OUT=${4:-$HOME/pod-desk-build/out/$VER}
@@ -18,7 +20,7 @@ WORK=$HOME/pod-desk-build
 SRC=$WORK/src-$COMMIT
 CACHE=$WORK/cargo-cache
 TARGET=$WORK/target
-mkdir -p "$WORK" "$CACHE/registry" "$CACHE/git" "$TARGET" "$OUT"
+mkdir -p "$WORK" "$CACHE/registry" "$CACHE/git" "$CACHE/xwin" "$TARGET" "$OUT"
 
 [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "COMMIT must be a full SHA-1" >&2; exit 2; }
 [[ $VER =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "VERSION must be semver" >&2; exit 2; }
@@ -46,6 +48,14 @@ command -v ra-lock >/dev/null && LOCK=(ra-lock s)
   -v "$SRC":/src:ro -v "$TARGET":/target -v "$CACHE/registry":/home/build/.cargo/registry \
   -v "$CACHE/git":/home/build/.cargo/git \
   "$IMG" cargo build --release --locked -p pod-desk
+if [ "${WINDOWS:-0}" = 1 ]; then
+  "${LOCK[@]}" nice -n 10 docker run --rm --cpus 4 \
+    -e CARGO_BUILD_JOBS=4 -e POD_DESK_GIT_COMMIT="$COMMIT" -e CARGO_TARGET_DIR=/target \
+    -e XWIN_ACCEPT_LICENSE=1 -e XWIN_CACHE_DIR=/xwin \
+    -v "$SRC":/src:ro -v "$TARGET":/target -v "$CACHE/registry":/home/build/.cargo/registry \
+    -v "$CACHE/git":/home/build/.cargo/git -v "$CACHE/xwin":/xwin \
+    "$IMG" cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p pod-desk
+fi
 
 BIN=$TARGET/release/pod-desk
 "$BIN" version --json
@@ -68,3 +78,14 @@ chmod 0755 "$STAGE/$NAME/share/pod-desk/deploy/linux/desktop.sh"
 mtime=$(git -C "$SRC" log -1 --format=%ct)
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" -C "$STAGE" -cf - "$NAME" | gzip -n -9 > "$OUT/$NAME.tar.gz"
 (cd "$OUT" && sha256sum "$NAME.tar.gz" > SHA256SUMS && cat SHA256SUMS)
+if [ "${WINDOWS:-0}" = 1 ]; then
+  WNAME=pod-desk-$VER-windows-amd64
+  mkdir -p "$STAGE/$WNAME/web"
+  cp "$TARGET/x86_64-pc-windows-msvc/release/pod-desk.exe" "$STAGE/$WNAME/"
+  cp -r "$SRC/web/page/." "$STAGE/$WNAME/web/"
+  [ -d "$SRC/web/dist" ] && cp -r "$SRC/web/dist/." "$STAGE/$WNAME/web/assets/"
+  mkdir -p "$STAGE/$WNAME/deploy" && cp "$SRC"/deploy/windows/* "$STAGE/$WNAME/deploy/"
+  find "$STAGE/$WNAME" -exec touch -h -d "@$mtime" {} +
+  (cd "$STAGE" && rm -f "$OUT/$WNAME.zip" && find "$WNAME" | LC_ALL=C sort | zip -X -q "$OUT/$WNAME.zip" -@)
+  (cd "$OUT" && sha256sum "$NAME.tar.gz" "$WNAME.zip" > SHA256SUMS && cat SHA256SUMS)
+fi

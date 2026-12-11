@@ -15,22 +15,24 @@
 #                                 minted through the API (tailnet 1: .env/tailscale-api.txt; tailnet 2:
 #                                 .env/tailscale-2-api.txt), read in place, passed on stdin. SOCKS5 on
 #                                 127.0.0.1:1055 and HTTP proxy on 127.0.0.1:1056 inside the namespace.
-#                                 --host: on the bed itself (no netns, no netem), proxies on 1065/1066, beside a
-#                                 bench node; --tag: a tagged node instead (V1b(b)'s shared machine).
+#                                 --tag: a tagged node instead; --host (tagged only): on the bed itself, with no
+#                                 proxies at all (V1b(b)'s shared machine). Untagged nodes and every proxy live only
+#                                 in the netns, whose loopback only root can enter.
 #   bed-linux.sh node-down NAME   logout (an ephemeral node is deleted at once), stop it, delete through the API
 #   bed-linux.sh sweep [--tailnet N]  deletes leftover nodes named ra-bench-* (also done by node-up)
 #   bed-linux.sh run [--lock] [--tailnet N] [--profile P] -- CMD...
-#                                 --lock: hold the bed's bench lock (exclusive) for the whole run (RA_LOCK_HELD=1)
+#                                 --lock: hold the bed's bench lock (exclusive) for the whole run (RA_LOCK_HELD=1);
+#                                 the holder dies after 30 min and CMD after RA_RUN_TIMEOUT s (1500) whatever happens
 #                                 node-up, netem P, CMD on the bed (env RA_NODE, RA_SOCKS, RA_HTTP_PROXY,
 #                                 RA_NETNS=rabench), then netem off and node-down (EXIT trap)
 #   bed-linux.sh status
 #
-# Env: BED (default ubuntu@100.98.92.118), ENV_DIR (default the main vps-setup checkout's .env, read in
+# Env (required): BED (user@host of the bed, over the tailnet), ENV_DIR (the directory holding the Tailscale API keys, read in
 # place; never copied), SSH_OPTS. Secrets never appear on a command line or in output.
 set -euo pipefail
 
-BED=${BED:-ubuntu@100.98.92.118}
-ENV_DIR=${ENV_DIR:-/c/Users/AjamX/Downloads/vps-setup/.env}
+BED=${BED:?set BED=user@bed-host}
+ENV_DIR=${ENV_DIR:?set ENV_DIR to the directory of tailscale-api.txt (and tailscale-2-*.txt)}
 API=https://api.tailscale.com/api/v2
 NS=rabench
 # shellcheck disable=SC2206
@@ -102,10 +104,12 @@ case $cmd in
   up)
     mkdir -p "$d"; chmod 0700 "$d"
     (umask 077; cat > "$d/key")
-    pre=(ip netns exec "$ns"); [ "$ns" = - ] && pre=()
+    # Proxies only inside a network namespace: its loopback is reachable only by root (who enters the
+    # namespace), never by other users, containers or the bed'"'"'s own network. A node on the host gets none.
+    if [ "$ns" = - ]; then pre=(); px=()
+    else pre=(ip netns exec "$ns"); px=(--socks5-server="127.0.0.1:$sport" --outbound-http-proxy-listen="127.0.0.1:$hport"); fi
     "${pre[@]}" setsid -f tailscaled --tun=userspace-networking --state=mem: --statedir="$d" \
-      --socket="$d/tailscaled.sock" --port=0 --socks5-server="127.0.0.1:$sport" \
-      --outbound-http-proxy-listen="127.0.0.1:$hport" >"$d/tailscaled.log" 2>&1 </dev/null
+      --socket="$d/tailscaled.sock" --port=0 "${px[@]}" >"$d/tailscaled.log" 2>&1 </dev/null
     for _ in $(seq 50); do [ -S "$d/tailscaled.sock" ] && break; sleep 0.2; done
     rc=0
     tailscale --socket="$d/tailscaled.sock" up --auth-key="file:$d/key" --hostname="$name" \
@@ -199,13 +203,15 @@ cmd_node_up() {
     case $1 in
       --tailnet) tn=$2; shift 2 ;;
       --tag) tags=$(jq -cn --arg t "$2" '[$t]'); shift 2 ;;
-      --host) where=-; ports='1065 1066'; shift ;;   # no netns, no netem: a second node beside the bench's
-      --ports) ports=$2; shift 2 ;;                  # "SOCKS HTTP" (with --host)
+      --host) where=-; shift ;;                      # on the host: no proxies (tagged nodes only)
+      --ports) shift 2 ;;                            # (ignored: kept for old callers)
       *) name=$1; shift ;;
     esac
   done
   [ -n "$name" ] || name=ra-bench-$(date -u +%m%d%H%M%S)-t$tn
   [[ $name =~ ^ra-bench-[a-z0-9-]+$ ]] || die "node names are ra-bench-[a-z0-9-]+"
+  # An untagged node is an admin's device that carries the console grant: it lives only in the netns.
+  [ "$where" = - ] && [ "$tags" = '[]' ] && die "--host is for tagged nodes only (an untagged node holds the console grant)"
   cmd_sweep --tailnet "$tn" >&2
   local body key
   body=$(jq -n --arg d "$name" --argjson t "$tags" '{capabilities: {devices: {create: {reusable: false, ephemeral: true, preauthorized: true, tags: $t}}}, expirySeconds: (env.RA_KEY_TTL // "10800" | tonumber), description: ("pod-desk bench " + $d)}')
@@ -235,7 +241,7 @@ cmd_node_down() {
 # lock_bench: hold the bed's bench lock exclusively (`ra-lock x`: the gate, writer preference) until release_bench (a measurement holds it
 # for its whole run, node-up included, so no build or other bench runs under it; spec §13.6).
 lock_bench() {
-  coproc LOCKER { "${SSH[@]}" "$BED" "if command -v ra-lock >/dev/null; then exec ra-lock x sh -c 'echo LOCKED; cat >/dev/null'; else exec flock -x /var/lock/ra-bench.lock sh -c 'echo LOCKED; cat >/dev/null'; fi"; }
+  coproc LOCKER { "${SSH[@]}" "$BED" "if command -v ra-lock >/dev/null; then exec ra-lock x timeout 1800 sh -c 'echo LOCKED; cat >/dev/null'; else exec flock -x /var/lock/ra-bench.lock timeout 1800 sh -c 'echo LOCKED; cat >/dev/null'; fi"; }
   echo "waiting for the bed's bench lock (exclusive)" >&2
   local line; IFS= read -r line <&"${LOCKER[0]}" || true
   [ "$line" = LOCKED ] || die "could not take the bench lock"
@@ -271,7 +277,15 @@ cmd_run() {
   cmd_netem "$profile" >&2
   echo "test node $name $ip (tailnet $tn), profile $profile" >&2
   local q; printf -v q '%q ' "$@"
-  on_in "export RA_LOCK_HELD=$lock RA_NODE=$name RA_NODE_IP=$ip RA_NETNS=$NS RA_SOCKS=socks5://127.0.0.1:1055 RA_HTTP_PROXY=http://127.0.0.1:1056 RA_TS_SOCKET=/run/ra-bench/$name/tailscaled.sock; $q"
+  on_in "export RA_LOCK_HELD=$lock RA_NODE=$name RA_NODE_IP=$ip RA_NETNS=$NS RA_SOCKS=socks5://127.0.0.1:1055 RA_HTTP_PROXY=http://127.0.0.1:1056 RA_TS_SOCKET=/run/ra-bench/$name/tailscaled.sock; timeout ${RA_RUN_TIMEOUT:-1500} $q"
+}
+
+# lock-run -- CMD: run a PC-side command while holding the bed's bench lock (it uses the netns slot).
+cmd_lock_run() {
+  [ "${1:-}" = -- ] && shift
+  [ $# -gt 0 ] || die "lock-run: no command"
+  lock_bench; trap 'release_bench' EXIT
+  "$@"
 }
 
 cmd_status() {
@@ -288,6 +302,7 @@ case $cmd in
   node-down) cmd_node_down "$@" ;;
   sweep) cmd_sweep "$@" ;;
   run) cmd_run "$@" ;;
+  lock-run) cmd_lock_run "$@" ;;
   status) cmd_status ;;
   *) sed -n '2,30p' "$0"; exit 2 ;;
 esac

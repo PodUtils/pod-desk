@@ -1,4 +1,8 @@
-# Relay-lane tickets, draft for the phase 1 week-2 freeze (B3 signs, B1f verifies)
+# Relay-lane tickets: FROZEN v1 (B3 signs, B1f verifies)
+
+Frozen 2026-12-11 between B3's proposal (status/B3.md) and this text: identical format and signing input; the
+key file is the form B3's files use (`eph-ssh/worker/ticket-keys*.json`: `kid`, `alg`, `pub`); the verifier also
+accepts the JWK spelling (`kty: OKP`, `crv: Ed25519`, `x`) that status/B3.md mentions.
 
 Spec v1.0 §3.4 ("Relay-lane tickets"), §7.2. The verifier is `crates/desk-front/src/lane_ticket.rs` (tests
 there are the vectors' first draft). Frozen when B3 and B1f write "FROZEN relay-ticket v1" in their status
@@ -29,7 +33,7 @@ v1.KID.BASE64URL(JSON).BASE64URL(SIG)
 `/etc/pod-desk/ticket-keys.json` (public, 0644), at most two keys (current and next):
 
 ```json
-{"keys":[{"kid":"k2026a","alg":"ed25519","pub":"BASE64URL(32-byte public key)"}]}
+{"keys":[{"kid":"t1-20261211","alg":"ed25519","pub":"BASE64URL(32-byte public key)"}]}
 ```
 
 Rotation: add the next key everywhere (`keep update --all`, images, hosts), switch the Worker, drop the old.

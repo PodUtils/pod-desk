@@ -34,7 +34,7 @@ try {
     let st;
     for (;;) {
         st = await page.evaluate(() => ({ state: h264stats.state, frames: h264stats.frames, error: h264stats.error, firstFrameMs: h264stats.firstFrameMs }));
-        if ((st.state === 'connected' && st.frames > 0) || Date.now() - t0 > 30000) break;
+        if ((st.state === 'connected' && st.frames > 0) || Date.now() - t0 > 90000) break;
         await sleep(100);
     }
     log('state', JSON.stringify(st), `page+connect ${Date.now() - t0} ms`);

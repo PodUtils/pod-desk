@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Azathothas <AjamX101@gmail.com>
+Date: Fri, 11 Dec 2026 15:00:24 +0545
+Subject: [PATCH] test(web): give the RemoteApp test's ConnectionResult
+ drawing_orders_color_depth (pod-desk queue)
+
+#2697 added the field to ConnectionResult; remote_app_tests.rs (#2640) was not updated, so
+`wasm-pack test --node -p ironrdp-web` does not compile on master 8858824.
+
+Drop-when: upstream master compiles crates/ironrdp-web's wasm tests again.
+---
+ crates/ironrdp-web/src/remote_app_tests.rs | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/crates/ironrdp-web/src/remote_app_tests.rs b/crates/ironrdp-web/src/remote_app_tests.rs
+index 5db9892f..755342b6 100644
+--- a/crates/ironrdp-web/src/remote_app_tests.rs
++++ b/crates/ironrdp-web/src/remote_app_tests.rs
+@@ -198,6 +198,7 @@ async fn run_remote_app_session(frames: Vec<Vec<u8>>, launch: Option<ExecutePdu>
+             user_channel_id: USER_CHANNEL_ID,
+             message_channel_id: None,
+             share_id: SHARE_ID,
++            drawing_orders_color_depth: None,
+             static_channels,
+             desktop_size,
+             input_flags: InputFlags::empty(),

@@ -46,7 +46,8 @@ pub enum Refused {
     Replay,
 }
 
-/// The accepted public keys by KID (ticket-keys.json: `{"keys":[{"kid":"…","alg":"ed25519","pub":"B64URL"}]}`).
+/// The accepted public keys by KID (ticket-keys.json, JWK form:
+/// `{"keys":[{"kid":"…","kty":"OKP","crv":"Ed25519","x":"B64URL(32 bytes)"}]}`, at most two).
 #[derive(Debug, Clone, Default)]
 pub struct KeySet(HashMap<String, VerifyingKey>);
 
@@ -57,9 +58,17 @@ struct KeyFile {
 #[derive(Deserialize)]
 struct KeyEntry {
     kid: String,
-    alg: String,
-    #[serde(rename = "pub")]
-    public: String,
+    // B3's file form: "alg": "ed25519", "pub"; the JWK form: "kty": "OKP", "crv": "Ed25519", "x".
+    #[serde(default)]
+    alg: Option<String>,
+    #[serde(default, rename = "pub")]
+    public: Option<String>,
+    #[serde(default)]
+    kty: Option<String>,
+    #[serde(default)]
+    crv: Option<String>,
+    #[serde(default)]
+    x: Option<String>,
 }
 
 impl KeySet {
@@ -75,7 +84,11 @@ impl KeySet {
         );
         let mut m = HashMap::new();
         for k in f.keys {
-            anyhow::ensure!(k.alg == "ed25519", "key {}: alg must be ed25519", k.kid);
+            let raw = match (&k.alg, &k.public, &k.kty, &k.crv, &k.x) {
+                (Some(a), Some(p), None, None, None) if a == "ed25519" => p,
+                (None, None, Some(t), Some(c), Some(x)) if t == "OKP" && c == "Ed25519" => x,
+                _ => anyhow::bail!("key {}: {{alg: ed25519, pub}} or {{kty: OKP, crv: Ed25519, x}}", k.kid),
+            };
             anyhow::ensure!(
                 !k.kid.is_empty()
                     && k.kid
@@ -84,7 +97,7 @@ impl KeySet {
                 "bad kid"
             );
             let raw: [u8; 32] = B64
-                .decode(k.public.as_bytes())?
+                .decode(raw.as_bytes())?
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("key {}: 32 bytes", k.kid))?;
             m.insert(k.kid, VerifyingKey::from_bytes(&raw)?);
@@ -171,7 +184,7 @@ mod tests {
     fn keyset(sk: &SigningKey, kid: &str) -> KeySet {
         let pubk = B64.encode(sk.verifying_key().to_bytes());
         KeySet::parse(&format!(
-            r#"{{"keys":[{{"kid":"{kid}","alg":"ed25519","pub":"{pubk}"}}]}}"#
+            r#"{{"keys":[{{"kid":"{kid}","kty":"OKP","crv":"Ed25519","x":"{pubk}"}}]}}"#
         ))
         .unwrap()
     }
@@ -288,13 +301,35 @@ mod tests {
     }
 
     #[test]
+    fn both_key_file_forms() {
+        let p = B64.encode(key().verifying_key().to_bytes());
+        assert!(
+            KeySet::parse(&format!(
+                r#"{{"keys":[{{"kid":"t1-20261211","alg":"ed25519","pub":"{p}"}}]}}"#
+            ))
+            .is_ok()
+        );
+        assert!(
+            KeySet::parse(&format!(
+                r#"{{"keys":[{{"kid":"a","alg":"ed25519","pub":"{p}","x":"{p}"}}]}}"#
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn keyset_limits() {
         assert!(KeySet::parse(r#"{"keys":[]}"#).is_err());
         let p = B64.encode(key().verifying_key().to_bytes());
         let three = format!(
-            r#"{{"keys":[{{"kid":"a","alg":"ed25519","pub":"{p}"}},{{"kid":"b","alg":"ed25519","pub":"{p}"}},{{"kid":"c","alg":"ed25519","pub":"{p}"}}]}}"#
+            r#"{{"keys":[{{"kid":"a","kty":"OKP","crv":"Ed25519","x":"{p}"}},{{"kid":"b","kty":"OKP","crv":"Ed25519","x":"{p}"}},{{"kid":"c","kty":"OKP","crv":"Ed25519","x":"{p}"}}]}}"#
         );
         assert!(KeySet::parse(&three).is_err());
-        assert!(KeySet::parse(&format!(r#"{{"keys":[{{"kid":"a","alg":"rsa","pub":"{p}"}}]}}"#)).is_err());
+        assert!(
+            KeySet::parse(&format!(
+                r#"{{"keys":[{{"kid":"a","kty":"RSA","crv":"Ed25519","x":"{p}"}}]}}"#
+            ))
+            .is_err()
+        );
     }
 }

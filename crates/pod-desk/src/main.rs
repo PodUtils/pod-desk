@@ -13,6 +13,9 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: pod-desk <front|session|relay|mcp|check|version> [args]
   front   [--config /etc/pod-desk/front.toml]
+  front   --service [--config PATH]   (Windows: under the SCM, service pod-desk-front; log front.log beside the config)
+  front   --init-agent-password [--user agent] [--force]   (Windows: install-front.ps1)
+  agent-run [--elevated] --command CMDLINE   (Windows, administrators: a command as agent, through the front)
   session [prototype args: --display :51 --socket PATH --web DIR --cert F --key F ...]
   version [--json]";
 
@@ -68,6 +71,15 @@ fn run(cmd: &str, rest: Vec<String>) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        "front" if rest.iter().any(|a| a == "--init-agent-password") => init_agent(&rest),
+        #[cfg(windows)]
+        "front" if rest.iter().any(|a| a == "--service") => {
+            let args: Vec<String> = rest.into_iter().filter(|a| a != "--service").collect();
+            let path = config_path(&args)?;
+            let log = path.with_file_name("front.log");
+            desk_front::service_windows::run(path, log)?;
+            Ok(ExitCode::SUCCESS)
+        }
         "front" => {
             let path = config_path(&rest)?;
             let cfg = desk_front::config::FrontConfig::load(&path)?;
@@ -80,6 +92,7 @@ fn run(cmd: &str, rest: Vec<String>) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         "session" => session(rest),
+        "agent-run" => agent_run(&rest),
         "relay" | "mcp" | "check" => anyhow::bail!("{cmd}: not built yet"),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
@@ -107,6 +120,65 @@ fn config_path(args: &[String]) -> anyhow::Result<std::path::PathBuf> {
         }
     }
     Ok(path)
+}
+
+/// `front --init-agent-password [--user U] [--force]`: the one administrator reset of the session user's
+/// password, only on a new install (no front secret logs it on) or with `--force`; then its no-lock policy.
+#[cfg(windows)]
+fn init_agent(args: &[String]) -> anyhow::Result<ExitCode> {
+    let (mut user, mut force) = ("agent".to_string(), false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--init-agent-password" => {}
+            "--force" => force = true,
+            "--user" => user = it.next().ok_or_else(|| anyhow::anyhow!("--user needs a name"))?.clone(),
+            other => anyhow::bail!("unknown argument {other}"),
+        }
+    }
+    let reset = desk_front::rdp_windows::init_agent(&user, force)?;
+    println!(
+        "{user}'s password: {}",
+        if reset { "set (new install)" } else { "kept" }
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `agent-run [--elevated] --command CMDLINE`: CMDLINE as the session user, run by the front (which holds its
+/// password) through its administrators-only pipe; exits with CMDLINE's exit code.
+#[cfg(windows)]
+fn agent_run(args: &[String]) -> anyhow::Result<ExitCode> {
+    let (mut elevated, mut command) = (false, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--elevated" => elevated = true,
+            "--command" => {
+                command = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow::anyhow!("--command needs a line"))?
+                        .clone(),
+                )
+            }
+            other => anyhow::bail!("unknown argument {other}"),
+        }
+    }
+    let command = command.ok_or_else(|| anyhow::anyhow!("--command CMDLINE is required"))?;
+    let code = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(desk_front::agentrun_windows::run(&command, elevated))?;
+    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+}
+
+#[cfg(not(windows))]
+fn agent_run(_args: &[String]) -> anyhow::Result<ExitCode> {
+    anyhow::bail!("agent-run: Windows only")
+}
+
+#[cfg(not(windows))]
+fn init_agent(_args: &[String]) -> anyhow::Result<ExitCode> {
+    anyhow::bail!("--init-agent-password: Windows only")
 }
 
 #[cfg(target_os = "linux")]

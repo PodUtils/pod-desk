@@ -57,6 +57,11 @@ pub struct FrontConfig {
     /// The session sockets' directory (`session-USER.sock`).
     #[serde(default = "default_run_dir")]
     pub run_dir: PathBuf,
+    /// Windows: the loopback address that `tailscale serve` proxies to (`127.0.0.1:PORT`). V1b(c) failed:
+    /// serve has no AF_UNIX target on Windows, so the front accepts only `tailscaled.exe` as the peer
+    /// process (spec §3.5). Unused on Linux (the serve road is `socket`).
+    #[serde(default)]
+    pub loopback: Option<std::net::SocketAddr>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -128,6 +133,7 @@ fn default_x264_sonames() -> Vec<String> {
 
 impl FrontConfig {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
+        check_owner(path)?;
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         Self::parse(&text).with_context(|| format!("parsing {}", path.display()))
     }
@@ -165,6 +171,62 @@ impl FrontConfig {
         );
         Ok(())
     }
+}
+
+/// front.toml decides who the front serves (origin, machine, cap name): only root (Linux) or SYSTEM /
+/// Administrators (Windows) may own it, and nobody else may write it.
+#[cfg(unix)]
+pub fn check_owner(path: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let m = std::fs::metadata(path).with_context(|| format!("{}", path.display()))?;
+    anyhow::ensure!(m.uid() == 0, "{} must be owned by root", path.display());
+    anyhow::ensure!(
+        m.mode() & 0o022 == 0,
+        "{} must not be writable by group or others",
+        path.display()
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn check_owner(path: &Path) -> anyhow::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, WinBuiltinAdministratorsSid,
+        WinLocalSystemSid,
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: a NUL-terminated path; out-pointers we own; the descriptor is freed below.
+    let rc = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    anyhow::ensure!(rc == ERROR_SUCCESS, "{}: owner not readable ({rc})", path.display());
+    // SAFETY: `owner` points into `sd`, valid until LocalFree.
+    let ok = unsafe {
+        IsWellKnownSid(owner, WinLocalSystemSid) != 0 || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+    };
+    // SAFETY: `sd` came from GetNamedSecurityInfoW.
+    unsafe { LocalFree(sd as _) };
+    anyhow::ensure!(ok, "{} must be owned by SYSTEM or Administrators", path.display());
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn check_owner(_path: &Path) -> anyhow::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]

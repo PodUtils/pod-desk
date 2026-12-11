@@ -162,6 +162,12 @@ async fn ticket<W: WhoisSource>(
         });
     }
     let key = c.registry_key();
+    // Windows: a desk ticket carries agent's one-time password (spec §3.4), fetched before the ticket exists.
+    #[cfg(windows)]
+    let creds = match req.kind {
+        Kind::Desk => Some(crate::front_windows::desk_credentials().await?),
+        Kind::Term => None,
+    };
     let Some((t, exp)) = app.tickets.issue(&key, req.kind, req.tab.clone()) else {
         return Err(Refusal {
             status: StatusCode::TOO_MANY_REQUESTS,
@@ -170,6 +176,13 @@ async fn ticket<W: WhoisSource>(
     };
     app.counters.tickets_issued.fetch_add(1, Relaxed);
     tracing::info!(login = %c.login, node = %c.node, kind = ?req.kind, tab = ?req.tab, "ticket issued");
+    #[cfg(windows)]
+    if let Some((user, password)) = creds {
+        return Ok(Json(
+            serde_json::json!({ "ticket": t, "expires": exp, "user": user, "password": password.as_str() }),
+        )
+        .into_response());
+    }
     Ok(Json(serde_json::json!({ "ticket": t, "expires": exp })).into_response())
 }
 
@@ -231,7 +244,11 @@ async fn stats<W: WhoisSource>(State(app): State<Arc<App<W>>>, headers: HeaderMa
 fn rdp_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
     get(crate::rdp::handler::<W>)
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn rdp_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
+    get(crate::front_windows::rdp_handler::<W>)
+}
+#[cfg(not(any(target_os = "linux", windows)))]
 fn rdp_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
     get(not_yet)
 }
@@ -240,12 +257,16 @@ fn rdp_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<
 fn term_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
     get(crate::term::handler::<W>)
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn term_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
+    get(crate::front_windows::term_handler::<W>)
+}
+#[cfg(not(any(target_os = "linux", windows)))]
 fn term_route<W: WhoisSource + 'static>() -> axum::routing::MethodRouter<Arc<App<W>>> {
     get(not_yet)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 async fn not_yet() -> Response {
     (StatusCode::NOT_IMPLEMENTED, "not built yet (M2)").into_response()
 }

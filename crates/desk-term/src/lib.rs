@@ -224,4 +224,6 @@ pub mod tmux {
 
 // ConPTY as agent (B1w, M7).
 #[cfg(windows)]
+pub mod asuser_windows;
+#[cfg(windows)]
 pub mod conpty_windows;

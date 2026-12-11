@@ -40,6 +40,8 @@ http-body-util = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 desk-rdcleanpath.workspace = true
+windows-service = "0.8"
+tracing-subscriber.workspace = true
 futures-util = { workspace = true, features = ["sink"] }
 rustls.workspace = true
 zeroize = "1"
@@ -48,8 +50,14 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authentication_Identity",
+    "Win32_Security_Authorization",
     "Win32_NetworkManagement_NetManagement",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]

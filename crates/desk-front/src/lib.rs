@@ -62,9 +62,9 @@ async fn serve(app: Arc<server::App<desk_localapi::LocalApi>>) -> anyhow::Result
     Ok(())
 }
 
-#[cfg(not(unix))]
-async fn serve(_app: Arc<server::App<desk_localapi::LocalApi>>) -> anyhow::Result<()> {
-    anyhow::bail!("the Windows front is M7 (B1w): serve socket wiring not built yet")
+#[cfg(windows)]
+async fn serve(app: Arc<server::App<desk_localapi::LocalApi>>) -> anyhow::Result<()> {
+    front_windows::serve(app).await
 }
 
 // Windows parts (B1w, M7): one-time password for `agent` (LSA pending/current, user-change rotation), the /rdp
@@ -72,10 +72,18 @@ async fn serve(_app: Arc<server::App<desk_localapi::LocalApi>>) -> anyhow::Resul
 #[cfg(windows)]
 mod account_windows;
 #[cfg(windows)]
+pub mod agentrun_windows;
+#[cfg(windows)]
+pub mod front_windows;
+#[cfg(windows)]
 mod lsa_windows;
 #[cfg(windows)]
 mod m7live_windows;
 #[cfg(windows)]
 pub mod otp_windows;
 #[cfg(windows)]
+mod peer_windows;
+#[cfg(windows)]
 pub mod rdp_windows;
+#[cfg(windows)]
+pub mod service_windows;

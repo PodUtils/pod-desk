@@ -1,7 +1,10 @@
 # The pod-desk release build container (spec §3.3): Ubuntu 22.04, so the Linux artefact's glibc
 # baseline is 2.35 (runs on Ubuntu 22.04, Debian 13, Colab). Built and run on the Linux test bed by
 # deploy/build/build.sh; never on fleet hosts.
-FROM ubuntu:22.04
+# Docker Hub (429) and ECR Public (data limit) throttle the beds' shared AWS addresses: the same official
+# image through Google's Docker Hub mirror.
+ARG BASE=mirror.gcr.io/library/ubuntu:22.04
+FROM ${BASE}
 
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \

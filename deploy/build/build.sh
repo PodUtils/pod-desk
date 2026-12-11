@@ -34,9 +34,9 @@ crate_ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$SRC/Cargo.toml" | head -1)
 
 IMG=pod-desk-build:ubuntu2204
 toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$SRC/rust-toolchain.toml")
-nice -n 10 docker build -q -t "$IMG" --build-arg RUST_TOOLCHAIN="$toolchain" \
+nice -n 10 docker build -t "$IMG" --build-arg RUST_TOOLCHAIN="$toolchain" \
   --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" \
-  -f "$SRC/deploy/build/Dockerfile.ubuntu2204" "$SRC/deploy/build" >/dev/null
+  -f "$SRC/deploy/build/Dockerfile.ubuntu2204" "$SRC/deploy/build" >&2
 
 echo "build: waiting for the bench lock (shared)" >&2
 exec 9>/var/lock/ra-bench.lock 2>/dev/null || exec 9>"$WORK/bench.lock"

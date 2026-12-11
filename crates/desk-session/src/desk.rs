@@ -562,8 +562,8 @@ fn pipeline(
             }
         }
     }
-    let _ = x.release_all_input(&sh.held);
-    info!(g_id, "pipeline stop");
+    let released = x.release_all_input(&sh.held).unwrap_or(0);
+    info!(g_id, released, "pipeline stop");
     Ok(())
 }
 

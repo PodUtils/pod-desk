@@ -34,10 +34,13 @@ sudo install -d -m 0755 $D/web/assets/upstream && sudo cp "$BUNDLE"/iron-remote-
 printf 'machine = "%s"\norigin = "https://%s:%s"\nserve_https_port = %s\naudience = "private"\nsocket = "%s/sock/front.sock"\nstate_dir = "%s/state"\nweb_dir = "%s/web"\n' \
   "${FQDN%%.*}" "$FQDN" $PORT $PORT $D $D $D | sudo tee $D/front.toml >/dev/null
 sudo chmod 0644 $D/front.toml && sudo chmod 0711 $D
+# agent cannot read the builder's home: the binary and the desktop script go where agent can run them.
+sudo install -m 0755 "$BIN" $D/pod-desk && sudo install -m 0755 "$SRC/deploy/linux/desktop.sh" $D/desktop.sh
+BIN=$D/pod-desk
 
 # The desktop and the session of agent (as the units would run them).
 sudo systemd-run --quiet --unit ra-b1f-desk -p User=agent -p KillMode=control-group -E POD_DESK_DISPLAY=$DISP \
-  -E POD_DESK_GEOMETRY=1920x1080 -E HOME=/home/agent "$SRC/deploy/linux/desktop.sh"
+  -E POD_DESK_GEOMETRY=1920x1080 -E HOME=/home/agent $D/desktop.sh
 for _ in $(seq 60); do sudo -u agent env DISPLAY=$DISP xdpyinfo >/dev/null 2>&1 && break; sleep 0.25; done
 sudo systemd-run --quiet --unit ra-b1f-session -p User=agent -p RuntimeDirectory=pod-desk-agent -p RuntimeDirectoryMode=0700 \
   -p UMask=0077 -E DISPLAY=$DISP -E POD_DESK_DISPLAY=$DISP -E XDG_RUNTIME_DIR=/run/user/$AUID -E POD_DESK_LOG=info \

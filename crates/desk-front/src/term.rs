@@ -144,12 +144,19 @@ async fn run<W: WhoisSource>(app: Arc<App<W>>, c: Caller, socket: WebSocket) -> 
 
 /// The 60 s re-check (spec §3.5): same login, untagged, the capability still grants the terminal here.
 pub async fn still_allowed<W: WhoisSource>(app: &App<W>, c: &Caller) -> bool {
+    still_allowed_kind(app, c, false).await
+}
+
+/// The same for the terminal (`desktop` false) or the desktop (`desktop` true).
+pub async fn still_allowed_kind<W: WhoisSource>(app: &App<W>, c: &Caller, desktop: bool) -> bool {
     match app.whois.whois(c.ip).await {
         Ok(w) => {
             w.user_profile.login_name == c.login
                 && !w.is_tagged()
-                && w.cap(&app.cfg.cap_name)
-                    .is_some_and(|v| crate::identity::grant_for(v, &app.cfg.machine).terminal)
+                && w.cap(&app.cfg.cap_name).is_some_and(|v| {
+                    let g = crate::identity::grant_for(v, &app.cfg.machine);
+                    if desktop { g.desktop } else { g.terminal }
+                })
         }
         Err(e) => {
             tracing::warn!(error = %e, "re-check whois failed; closing");

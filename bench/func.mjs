@@ -14,7 +14,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const browser = await puppeteer.launch({
     executablePath: '/usr/bin/google-chrome',
     headless: true,
-    userDataDir: `/tmp/pd-func-${process.pid}`,
+    userDataDir: `/tmp/pd-b1s-func-${process.pid}`,
     args: ['--no-first-run', '--no-default-browser-check', '--window-size=1920,1080', `--unsafely-treat-insecure-origin-as-secure=${origin}`,
         ...(args.proxy ? [`--proxy-server=${args.proxy}`] : [])],
     defaultViewport: { width: 1920, height: 1080 },

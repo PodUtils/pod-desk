@@ -17,7 +17,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const browser = await puppeteer.launch({
     executablePath: '/usr/bin/google-chrome',
     headless: true,
-    userDataDir: `/tmp/pd-chrome-${process.pid}`,
+    userDataDir: `/tmp/pd-b1s-chrome-${process.pid}`,
     args: ['--no-first-run', '--no-default-browser-check', `--window-size=${W},${H}`, '--autoplay-policy=no-user-gesture-required',
         `--unsafely-treat-insecure-origin-as-secure=${origin}`, ...(args.proxy ? [`--proxy-server=${args.proxy}`] : [])],
     defaultViewport: { width: W, height: H },
@@ -103,5 +103,5 @@ try {
     if (args.hold) await sleep(Number(args.hold) * 1000);
 } finally {
     await browser.close();
-    fs.rmSync(`/tmp/pd-chrome-${process.pid}`, { recursive: true, force: true });
+    fs.rmSync(`/tmp/pd-b1s-chrome-${process.pid}`, { recursive: true, force: true });
 }

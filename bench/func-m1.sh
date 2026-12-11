@@ -30,7 +30,7 @@ STOP="systemctl stop ra-b1s-session ra-b1s-desktop; rm -rf $RUN"
 cleanup() {
   # Every driver and its Chrome (they inherit the lock descriptors: none may outlive this script).
   pkill -9 -u "$USER" -f "$HOME/b1s/driver/func.mjs" 2>/dev/null
-  pkill -9 -u "$USER" -f "/tmp/pd-func-" 2>/dev/null
+  pkill -9 -u "$USER" -f "/tmp/pd-b1s-func-" 2>/dev/null
   sudo sh -c "$STOP" >/dev/null 2>&1
   sudo systemctl reset-failed ra-b1s-session.service ra-b1s-desktop.service >/dev/null 2>&1
   sudo systemctl stop ra-rollback-b1s-func.timer >/dev/null 2>&1
@@ -68,7 +68,7 @@ $X xdotool search --name pdterm windowmove 100 100 windowactivate >/dev/null 2>&
 T0=$(date +%s)
 # This run's journal only (the transient unit's name repeats across runs).
 slog() { sudo journalctl -u ra-b1s-session --no-pager -o short-precise --since "@$T0"; }
-# Each driver runs as a direct child (so $! is node's pid, which names its Chrome profile pd-func-PID),
+# Each driver runs as a direct child (so $! is node's pid, which names its Chrome profile pd-b1s-func-PID),
 # closes the lock descriptors, and has its own time limit.
 func() { timeout -k 5 120 "$NODE" "$HOME/b1s/driver/func.mjs" --url "$URL" "$@" 8>&- 9>&-; }
 
@@ -80,7 +80,7 @@ for _ in $(seq 300); do grep -q HOLDING "$OUT/f-stuck.txt" && break; sleep 0.1; 
 t_kill=$(date +%T.%N)
 npid=$(pgrep -P "$drv" -f func.mjs | head -1)
 # Chrome dies first (as a crashed browser would), then its driver.
-pkill -9 -f "pd-func-${npid:-none}"; kill -9 "${npid:-$drv}" "$drv" 2>/dev/null; wait "$drv" 2>/dev/null
+pkill -9 -f "pd-b1s-func-${npid:-none}"; kill -9 "${npid:-$drv}" "$drv" 2>/dev/null; wait "$drv" 2>/dev/null
 sleep 3
 stop=$(slog | grep -m1 'pipeline stop g_id')
 ended=$(slog | grep -m1 'connection ended')

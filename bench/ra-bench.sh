@@ -61,7 +61,7 @@ STOP="tailscale serve --https=$PORT off; systemctl stop ra-b1s-session ra-b1s-de
 cleanup() {
   # Every driver and its Chrome: none may outlive the run (they would keep the bed busy).
   sudo pkill -9 -u "$USER" -f "$HOME/b1s/driver/drive-pd.mjs" 2>/dev/null
-  sudo pkill -9 -u "$USER" -f "/tmp/pd-chrome-" 2>/dev/null
+  sudo pkill -9 -u "$USER" -f "/tmp/pd-b1s-chrome-" 2>/dev/null
   sudo pkill -u $U -x xdotool 2>/dev/null; sudo pkill -u $U -x ffplay 2>/dev/null
   sudo sh -c "$STOP" >/dev/null 2>&1
   netem off

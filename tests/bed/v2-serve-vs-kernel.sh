@@ -134,7 +134,7 @@ jq -rs '
   map(. + {p: (.tag|split("-")[0]), side: (.tag|split("-")[1]), wl: (.tag|split("-")[2])})
   | group_by([.p, .wl])[]
   | (map(select(.side=="serve")) ) as $s | (map(select(.side=="kernel"))) as $k
-  | def m(a; f): (a | map(f) | add / length);
+  | def m(a; f): (if (a | length) > 0 then (a | map(f) | add / length) else 0 end);
     (m($s; .decodedFps)) as $sf | (m($k; .decodedFps)) as $kf | (m($s; .wsKbit)) as $sb | (m($k; .wsKbit)) as $kb
   | "ROW \(.[0].p) \(.[0].wl): serve \($sf|.*10|round/10) fps \($sb/1000|.*100|round/100) Mbit/s | kernel \($kf|.*10|round/10) fps \($kb/1000|.*100|round/100) Mbit/s | ratio fps \(if $kf>0 then ($sf/$kf|.*100|round/100) else "n/a" end) Mbit \(if $kb>0 then ($sb/$kb|.*100|round/100) else "n/a" end) \(if ($kf>0 and $kb>0 and $sf >= 0.85*$kf and $sb >= 0.85*$kb) then "ok" else "BELOW" end)"
 ' "$OUT/all.jsonl" | tee "$OUT/rows.txt"

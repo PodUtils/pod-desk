@@ -5,7 +5,7 @@
 //! `{"m":"NAME","u":"agent","p":"email","k":"desk|term|tabs|stats","iat":…,"exp":iat+60,"n":"32 hex"}`.
 //! Checks: KID known (ticket-keys.json, at most two keys), signature, `m` = this machine, `k` = the request's
 //! kind, `u` = the session user, `exp - iat` <= 60, now within [iat - 30 s, exp + 30 s], `iat` not before the
-//! front's start (minus the 30 s skew), and the nonce unseen until `exp` (in memory).
+//! front's start (no skew: the nonce set is in memory), and the nonce unseen until `exp` (in memory).
 //! Draft for the week-2 freeze with B3: docs/relay-ticket.md.
 
 use std::collections::HashMap;
@@ -159,7 +159,9 @@ impl Verifier<'_> {
         if c.exp <= c.iat || c.exp - c.iat > MAX_LIFETIME || now < c.iat - SKEW || now > c.exp + SKEW {
             return Err(Refused::Time);
         }
-        if c.iat < self.started - SKEW {
+        // No skew here: a ticket minted before the front started may have been used before it (the nonce set
+        // is in memory), so it is refused; the page asks for a new one.
+        if c.iat < self.started {
             return Err(Refused::BeforeStart);
         }
         let mut seen = self.nonces.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -260,7 +262,11 @@ mod tests {
             v.verify(&mint(&sk, "k1", claims(1010, "term", N1)), "term", 1101),
             Err(Refused::Time)
         );
-        // issued before the front started (a restart forgets nonces): refused
+        // issued before the front started (a restart forgets nonces): refused, even inside the skew
+        assert_eq!(
+            v.verify(&mint(&sk, "k1", claims(995, "term", N2)), "term", 1001),
+            Err(Refused::BeforeStart)
+        );
         assert_eq!(
             v.verify(&mint(&sk, "k1", claims(960, "term", N1)), "term", 1001),
             Err(Refused::BeforeStart)

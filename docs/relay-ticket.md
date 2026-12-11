@@ -44,7 +44,8 @@ Rotation: add the next key everywhere (`keep update --all`, images, hosts), swit
 2. `m` = this machine, `k` = the request's kind (`/rdp` desk, `/term` term, `GET /api/tabs` tabs,
    `GET /api/stats` stats), `u` = front.toml `session_user`, `p` non-empty, `n` 32 hex.
 3. Time: `exp > iat`, `exp - iat <= 60`, now in `[iat - 30 s, exp + 30 s]` (±30 s skew).
-4. `iat` not before the front's start minus 30 s (the nonce set is in memory: no replay across a restart).
+4. `iat` not before the front's start (no skew: the nonce set is in memory, so no replay across a restart;
+   a ticket minted in the seconds before a restart is lost and the page asks again).
 5. `n` unseen (kept until `exp + 30 s`).
 
 Open for B3: the Worker's signing library emits exactly this signing input (Web Crypto `Ed25519` sign over

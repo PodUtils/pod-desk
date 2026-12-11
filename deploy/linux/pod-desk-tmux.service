@@ -1,16 +1,17 @@
 # A user unit of `agent` (the only name for it): the tmux server of the console's terminal tabs. It runs in
 # agent's user manager (loginctl enable-linger agent), so it never dies with the front (V7, T3).
 # `tmux -D`: a foreground server, exit-empty off (V7: `start-server` alone exits at once with no session).
+# The socket is %t/pod-desk-tmux (/run/user/UID), never /tmp/tmux-UID, which another local user could squat.
 # The front starts it with `systemctl --user -M agent@ start pod-desk-tmux.service` and attaches with
 # `tmux -N` (never starts a server itself); if this unit fails it starts
-# `systemd-run --user -M agent@ --unit pod-desk-tmux-fallback tmux -D -L pod-desk` and `pod-desk check` reports drift.
+# `systemd-run --user -M agent@ --unit pod-desk-tmux-fallback tmux -D -S /run/user/UID/pod-desk-tmux` and `pod-desk check` reports drift.
 [Unit]
 Description=pod-desk: tmux server of the console's terminals
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/tmux -D -L pod-desk
-ExecStop=/usr/bin/tmux -L pod-desk kill-server
+ExecStart=/usr/bin/tmux -D -S %t/pod-desk-tmux
+ExecStop=/usr/bin/tmux -S %t/pod-desk-tmux kill-server
 Restart=on-failure
 RestartSec=1
 

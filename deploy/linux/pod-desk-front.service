@@ -22,8 +22,27 @@ RestartSec=1
 # The terminal's tmux clients die with the front; the tmux server lives in agent's user manager
 # (pod-desk-tmux.service), so the tabs survive a restart (T3).
 KillMode=control-group
-NoNewPrivileges=no
-ProtectHome=no
+# Root, but little else (review 1 #9). runuser, systemctl --user -M and systemd-run need no new privileges
+# (none is setuid); the tmux socket is under /run/user, so a private /tmp is fine. Keep in step with the
+# properties tests/bed/t-term.sh starts the test front with.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pod-desk /run/pod-desk
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+MemoryDenyWriteExecute=yes
 
 [Install]
 WantedBy=multi-user.target

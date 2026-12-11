@@ -91,7 +91,9 @@ pub fn secure_headers(h: &mut HeaderMap, api: bool) {
     set(
         h,
         "content-security-policy",
-        "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'",
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; \
+         connect-src 'self'; img-src 'self' data: blob:; worker-src 'self' blob:; font-src 'self'; \
+         frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'",
     );
     set(h, "x-frame-options", "DENY");
     set(h, "x-content-type-options", "nosniff");
@@ -218,6 +220,9 @@ mod tests {
                 .contains("frame-ancestors 'none'")
         );
         assert_eq!(m["x-frame-options"], "DENY");
+        let csp = m["content-security-policy"].to_str().unwrap();
+        assert!(csp.contains("default-src 'self'") && csp.contains("script-src 'self' 'wasm-unsafe-eval'"));
+        assert!(!csp.contains("unsafe-inline';") || !csp.contains("script-src 'self' 'unsafe-inline'"));
         assert!(!m.contains_key("set-cookie"));
         assert!(!m.contains_key("access-control-allow-origin"));
         assert_eq!(m["cache-control"], "no-store");

@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 pub const TTL: Duration = Duration::from_secs(60);
 /// At most this many live tickets (a caller looping on /api/ticket cannot grow the map without bound).
 const MAX_LIVE: usize = 4096;
+/// At most this many live tickets per caller (one caller cannot starve the others).
+const MAX_PER_KEY: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -40,7 +42,7 @@ impl Tickets {
         let t = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
         let mut m = self.live.lock().unwrap_or_else(|e| e.into_inner());
         m.retain(|_, e| e.issued.elapsed() < TTL);
-        if m.len() >= MAX_LIVE {
+        if m.len() >= MAX_LIVE || m.values().filter(|e| e.key == key).count() >= MAX_PER_KEY {
             return None;
         }
         m.insert(
@@ -103,5 +105,18 @@ mod tests {
         let (b, _) = t.issue("k", Kind::Desk, None).unwrap();
         assert_ne!(a, b);
         assert_eq!(a.len(), 43);
+    }
+
+    #[test]
+    fn per_caller_cap() {
+        let t = Tickets::default();
+        for _ in 0..MAX_PER_KEY {
+            assert!(t.issue("tailnet:greedy@x", Kind::Term, None).is_some());
+        }
+        assert!(t.issue("tailnet:greedy@x", Kind::Term, None).is_none());
+        assert!(
+            t.issue("tailnet:other@x", Kind::Term, None).is_some(),
+            "others still get tickets"
+        );
     }
 }

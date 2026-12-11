@@ -155,7 +155,10 @@ impl FrontConfig {
             "encoder: openh264 or x264"
         );
         anyhow::ensure!(!self.cap_name.is_empty(), "cap_name is empty");
-        anyhow::ensure!(self.audience == "private" || self.audience == "shared", "audience: private or shared");
+        anyhow::ensure!(
+            self.audience == "private" || self.audience == "shared",
+            "audience: private or shared"
+        );
         anyhow::ensure!(
             !self.session_user.is_empty() && self.session_user != "root",
             "session_user must name an unprivileged user"

@@ -9,6 +9,7 @@ RA_DIR=${RA_DIR:-$HOME/ra-bench}   # the bench files on the bed (driver/, t8/, v
 BIN=${POD_DESK_BIN:-$HOME/pod-desk-build/target/debug/pod-desk}
 WEB=${POD_DESK_WEB:-$HOME/pod-desk-build/dev/web/page}
 PORT=10480
+TSOCK=/run/user/$(id -u agent)/pod-desk-tmux
 D=/run/ra-b1f-t
 FQDN=$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")')
 MACHINE=${FQDN%%.*}
@@ -17,7 +18,7 @@ say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
 cleanup() {
   sudo tailscale serve --https=$PORT off >/dev/null 2>&1
   sudo systemctl stop ra-b1f-front >/dev/null 2>&1; sudo systemctl reset-failed ra-b1f-front >/dev/null 2>&1
-  sudo runuser -u agent -- tmux -N -L pod-desk kill-session -t "${TAB_SESSION:-none}" >/dev/null 2>&1
+  sudo runuser -u agent -- tmux -N -S "$TSOCK" kill-session -t "${TAB_SESSION:-none}" >/dev/null 2>&1
   sudo rm -rf $D
   sudo systemctl stop ra-rollback-b1f-t.timer >/dev/null 2>&1; sudo systemctl reset-failed ra-rollback-b1f-t.service >/dev/null 2>&1
 }
@@ -33,7 +34,13 @@ state_dir = "$D/state"
 web_dir = "$WEB"
 EOF
 start_front() {
-  sudo systemd-run --quiet --unit ra-b1f-front -p UMask=0077 -p KillMode=control-group -E POD_DESK_LOG=info "$BIN" front --config $D/front.toml
+  # The unit's hardening (deploy/linux/pod-desk-front.service), with this run's writable directory.
+  local hard=(-p NoNewPrivileges=yes -p ProtectSystem=strict -p "ReadWritePaths=$D" -p ProtectHome=read-only
+    -p PrivateTmp=yes -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes
+    -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes
+    -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK" -p RestrictNamespaces=yes -p RestrictRealtime=yes
+    -p RestrictSUIDSGID=yes -p LockPersonality=yes -p SystemCallArchitectures=native -p MemoryDenyWriteExecute=yes)
+  sudo systemd-run --quiet --unit ra-b1f-front -p UMask=0077 -p KillMode=control-group "${hard[@]}" -E POD_DESK_LOG=info "$BIN" front --config $D/front.toml
   for _ in $(seq 50); do sudo test -S $D/sock/front.sock && break; sleep 0.1; done
 }
 start_front
@@ -47,13 +54,13 @@ say "tailscale ping RTT to the test node: ${rtt:-?} ms"
 r1=$(drive --phase first --probes 30)
 say "T1 first attach: $r1"
 TAB=$(jq -r '.tab // empty' <<<"$r1"); TAB_SESSION=$(jq -r '.tmux // empty' <<<"$r1")
-before=$(sudo runuser -u agent -- tmux -N -L pod-desk ls -F '#{session_name}:#{session_created}' 2>&1 | sort)
+before=$(sudo runuser -u agent -- tmux -N -S "$TSOCK" ls -F '#{session_name}:#{session_created}' 2>&1 | sort)
 say "tmux sessions before the front restart: $(echo $before)"
 sudo systemctl restart ra-b1f-front 2>/dev/null || { sudo systemctl stop ra-b1f-front; start_front; }
 sleep 1
-after=$(sudo runuser -u agent -- tmux -N -L pod-desk ls -F '#{session_name}:#{session_created}' 2>&1 | sort)
+after=$(sudo runuser -u agent -- tmux -N -S "$TSOCK" ls -F '#{session_name}:#{session_created}' 2>&1 | sort)
 say "tmux sessions after the front restart:  $(echo $after)"
-say "tmux server cgroup: $(sudo cat /proc/"$(sudo runuser -u agent -- tmux -N -L pod-desk display -p '#{pid}')"/cgroup)"
+say "tmux server cgroup: $(sudo cat /proc/"$(sudo runuser -u agent -- tmux -N -S "$TSOCK" display -p '#{pid}')"/cgroup)"
 r2=$(drive --phase reattach --probes 10 --tab "$TAB")
 say "T3 re-attach after the restart: $r2"
 say "front log (tickets, attaches, refusals):"

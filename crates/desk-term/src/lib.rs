@@ -1,9 +1,9 @@
 //! pod-desk terminal (B1f; `*_windows.rs` B1w): a PTY running a tmux client (Linux), ConPTY (Windows).
 //!
 //! Linux (spec §4.1, V7): the tmux server runs in the session user's user manager (`pod-desk-tmux.service`,
-//! `tmux -D -L pod-desk`), never in the front's cgroup. Before attaching, the front starts that unit; if it
-//! fails, `systemd-run --user -M USER@ --unit pod-desk-tmux-fallback tmux -D -L pod-desk` (still in the user
-//! manager). The front's PTY runs `runuser -u USER -- tmux -N -L pod-desk new-session -A -s TAB`: `-N` never
+//! `tmux -D -S /run/user/UID/pod-desk-tmux`), never in the front's cgroup. Before attaching, the front starts that unit; if it
+//! fails, `systemd-run --user -M USER@ --unit pod-desk-tmux-fallback tmux -D -S ...` (still in the user
+//! manager). The front's PTY runs `runuser -u USER -- tmux -N -S /run/user/UID/pod-desk-tmux new-session -A -s TAB`: `-N` never
 //! starts a server, so the client is the only thing that dies with the front.
 
 #[cfg(target_os = "linux")]
@@ -19,7 +19,7 @@ pub mod tmux {
 
     use tokio::process::Command;
 
-    pub const SOCKET_NAME: &str = "pod-desk";
+    pub const SOCKET_NAME: &str = "pod-desk-tmux";
 
     /// The tmux of one session user.
     #[derive(Debug, Clone)]
@@ -54,14 +54,21 @@ pub mod tmux {
             })
         }
 
+        /// `/run/user/UID/pod-desk-tmux`: in the user's own runtime directory, not under `/tmp`, where any
+        /// local user could create `/tmp/tmux-UID` first and deny every terminal.
         pub fn socket_path(&self) -> PathBuf {
-            PathBuf::from(format!("/tmp/tmux-{}/{SOCKET_NAME}", self.uid))
+            PathBuf::from(format!("/run/user/{}/{SOCKET_NAME}", self.uid))
+        }
+
+        fn sock(&self) -> String {
+            self.socket_path().to_string_lossy().into_owned()
         }
 
         async fn server_up(&self) -> bool {
+            let sock = self.sock();
             // `ls` exits 0 with sessions, 1 with "no sessions" (server up) or "no server": tell them apart.
             let out = Command::new("runuser")
-                .args(["-u", &self.user, "--", "tmux", "-N", "-L", SOCKET_NAME, "list-sessions"])
+                .args(["-u", &self.user, "--", "tmux", "-N", "-S", &sock, "list-sessions"])
                 .stdin(Stdio::null())
                 .output()
                 .await;
@@ -87,6 +94,7 @@ pub mod tmux {
 
         /// Makes sure the server runs in the user's manager.
         pub async fn ensure_server(&self) -> std::io::Result<Started> {
+            let sock = self.sock();
             if self.server_up().await {
                 return Ok(Started::Running);
             }
@@ -120,8 +128,8 @@ pub mod tmux {
                     "pod-desk-tmux-fallback",
                     "tmux",
                     "-D",
-                    "-L",
-                    SOCKET_NAME,
+                    "-S",
+                    &sock,
                 ])
                 .stdin(Stdio::null())
                 .status()
@@ -136,6 +144,7 @@ pub mod tmux {
 
         /// The argv of the attaching client (run on a PTY).
         pub fn attach_argv(&self, session: &str) -> Vec<String> {
+            let sock = self.sock();
             [
                 "runuser",
                 "-u",
@@ -145,8 +154,8 @@ pub mod tmux {
                 "TERM=xterm-256color",
                 "tmux",
                 "-N",
-                "-L",
-                SOCKET_NAME,
+                "-S",
+                &sock,
                 "new-session",
                 "-A",
                 "-s",
@@ -158,6 +167,7 @@ pub mod tmux {
         }
 
         pub async fn kill_session(&self, session: &str) -> std::io::Result<bool> {
+            let sock = self.sock();
             if !valid_session(session) {
                 return Ok(false);
             }
@@ -168,8 +178,8 @@ pub mod tmux {
                     "--",
                     "tmux",
                     "-N",
-                    "-L",
-                    SOCKET_NAME,
+                    "-S",
+                    &sock,
                     "kill-session",
                     "-t",
                     session,

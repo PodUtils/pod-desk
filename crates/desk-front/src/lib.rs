@@ -24,16 +24,24 @@ use anyhow::Context as _;
 pub async fn run(cfg: config::FrontConfig) -> anyhow::Result<()> {
     let localapi = desk_localapi::LocalApi::new(cfg.localapi.clone());
     // The node's own name must be the configured machine (a copied front.toml would grant the wrong node).
-    match localapi.status().await {
-        Ok(st) => {
-            let name = st.self_name().unwrap_or_default();
-            anyhow::ensure!(
-                name == cfg.machine,
-                "front.toml machine {} but this node is {name}",
-                cfg.machine
-            );
+    // Fail closed: wait for LocalAPI (boot order), never serve with an unchecked name.
+    let mut wait = std::time::Duration::from_millis(500);
+    loop {
+        match localapi.status().await {
+            Ok(st) if st.self_name().is_some_and(|n| !n.is_empty()) => {
+                let name = st.self_name().unwrap_or_default();
+                anyhow::ensure!(
+                    name == cfg.machine,
+                    "front.toml machine {} but this node is {name}",
+                    cfg.machine
+                );
+                break;
+            }
+            Ok(_) => tracing::warn!("LocalAPI has no node name yet (not logged in); waiting"),
+            Err(e) => tracing::warn!(error = %e, "LocalAPI not answering; waiting before serving"),
         }
-        Err(e) => tracing::warn!(error = %e, "LocalAPI status unavailable at start; machine name not checked"),
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(std::time::Duration::from_secs(10));
     }
     std::fs::create_dir_all(&cfg.state_dir).with_context(|| format!("{}", cfg.state_dir.display()))?;
     let app = Arc::new(server::App::new(cfg.clone(), localapi));

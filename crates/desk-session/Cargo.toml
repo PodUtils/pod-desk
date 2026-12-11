@@ -11,10 +11,17 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# The prototype's own HTTP front (`--socket`/`--tcp`/`--web`/`--allow`): no capability check, and `--tcp`
+# gives anyone a desktop. Benches only (bench/ra-bench.sh, bench/func-m1.sh); never in a release build
+# (front review 1, MAJOR 2). Release sessions take connections only from the front (--session-socket).
+proto-front = ["dep:axum", "dep:tower-http", "dep:rand", "dep:ironrdp-rdcleanpath"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ironrdp-server.workspace = true
 ironrdp-egfx.workspace = true
-ironrdp-rdcleanpath.workspace = true
+ironrdp-rdcleanpath = { workspace = true, optional = true }
 ironrdp-cliprdr.workspace = true
 ironrdp-rdpsnd.workspace = true
 ironrdp-dvc.workspace = true
@@ -27,16 +34,17 @@ openh264.workspace = true
 yuv.workspace = true
 x11rb.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
 rustls.workspace = true
 async-trait.workspace = true
-axum.workspace = true
-tower-http.workspace = true
+axum = { workspace = true, optional = true }
+tower-http = { workspace = true, optional = true }
 futures-util.workspace = true
+desk-rdcleanpath.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
-rand.workspace = true
+rand = { workspace = true, optional = true }
 tracing.workspace = true
 anyhow.workspace = true
 base64.workspace = true
+toml = "0.9"

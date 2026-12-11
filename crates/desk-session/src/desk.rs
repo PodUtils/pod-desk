@@ -23,7 +23,8 @@ use x11rb::connection::Connection as _;
 
 use crate::Config;
 use crate::encoder::H264;
-use crate::flow::Flow;
+use crate::flow::{Bounds, Flow, Gate, Road, target_size};
+use crate::input::HeldRef;
 use crate::stats::Stats;
 use crate::xconn::{XCapture, wait_fds, xrandr_resize};
 
@@ -37,10 +38,20 @@ pub struct Shared {
     acks: Mutex<Vec<(u32, Instant)>>,
     wake_tx: UnixStream,
     wake_rx: UnixStream,
+    /// What the input handler holds down; released when a connection starts and ends.
+    pub(crate) held: HeldRef,
+    /// The road and its bounds (from the front; the config's until then), with a change counter the
+    /// pipeline compares against so a road update reaches the flow controller on the next pass.
+    road: Mutex<(Road, Bounds)>,
+    road_gen: AtomicU64,
+    /// The size the client asked for (initial or layout), before the road's maximum and down-scaling.
+    client_size: Mutex<Option<(u16, u16)>>,
+    idr_on_request: AtomicBool,
 }
 
 impl Shared {
     pub fn new(cfg: Config, stats: Arc<Stats>) -> anyhow::Result<Arc<Self>> {
+        let (cfg_road, cfg_bounds) = (cfg.road, cfg.bounds());
         let (wake_tx, wake_rx) = UnixStream::pair()?;
         wake_tx.set_nonblocking(true)?;
         wake_rx.set_nonblocking(true)?;
@@ -54,7 +65,29 @@ impl Shared {
             acks: Mutex::new(Vec::new()),
             wake_tx,
             wake_rx,
+            held: HeldRef::default(),
+            road: Mutex::new((cfg_road, cfg_bounds)),
+            road_gen: AtomicU64::new(0),
+            client_size: Mutex::new(None),
+            idr_on_request: AtomicBool::new(false),
         }))
+    }
+
+    /// A road update (the session socket API's `road`): bounds move on the pipeline's next pass.
+    pub fn set_road(&self, road: Road, bounds: Bounds) {
+        *self.road.lock().unwrap() = (road, bounds);
+        self.road_gen.fetch_add(1, Relaxed);
+        self.wake();
+    }
+
+    /// The client asks for an IDR itself (client patch C-2, `client_caps` "idr-request"): the periodic
+    /// IDR during motion (the workaround for clients without it) is off.
+    pub fn set_idr_on_request(&self, on: bool) {
+        self.idr_on_request.store(on, Relaxed);
+    }
+
+    fn road(&self) -> (Road, Bounds) {
+        *self.road.lock().unwrap()
     }
 
     fn wake(&self) {
@@ -67,7 +100,7 @@ impl Shared {
         (w as u16, h as u16)
     }
 
-    fn x_size(&self) -> (u16, u16) {
+    pub(crate) fn x_size(&self) -> (u16, u16) {
         match x11rb::connect(Some(&self.cfg.display)) {
             Ok((conn, screen)) => {
                 let s = &conn.setup().roots[screen];
@@ -93,6 +126,26 @@ impl Desk {
 
 struct Updates {
     rx: UnboundedReceiver<DisplayUpdate>,
+    sh: Arc<Shared>,
+    g_id: u64,
+}
+
+/// ironrdp-server drops the updates receiver when the connection's client loop ends (disconnect,
+/// preemption, deactivation-reactivation). That ends this connection's pipeline at once, which releases
+/// every key and button the connection held. A newer connection has already moved the generation on, so
+/// the exchange fails and its pipeline is left alone.
+impl Drop for Updates {
+    fn drop(&mut self) {
+        if self
+            .sh
+            .generation
+            .compare_exchange(self.g_id, self.g_id + 1, Relaxed, Relaxed)
+            .is_ok()
+        {
+            info!(g_id = self.g_id, "connection ended: pipeline stops");
+            self.sh.wake();
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -110,7 +163,10 @@ impl RdpServerDisplay for Desk {
     }
 
     async fn request_initial_size(&mut self, client: DesktopSize) -> DesktopSize {
-        let (w, h) = self.sh.clamp_size(u32::from(client.width), u32::from(client.height));
+        let asked = self.sh.clamp_size(u32::from(client.width), u32::from(client.height));
+        *self.sh.client_size.lock().unwrap() = Some(asked);
+        // A new connection starts at scale step 0, inside the road's maximum size.
+        let (w, h) = target_size(asked, &self.sh.road().1, 0);
         let cur = self.sh.x_size();
         if cur != (w, h) {
             let display = self.sh.cfg.display.clone();
@@ -134,12 +190,25 @@ impl RdpServerDisplay for Desk {
         std::thread::Builder::new()
             .name(format!("pipeline-{g_id}"))
             .spawn(move || {
-                if let Err(e) = pipeline(&sh, g_id, &ctx, &tx) {
-                    warn!(%e, "pipeline ended");
+                // A failed pipeline (an X error) restarts while its connection lives, with a fresh IDR,
+                // instead of leaving the picture frozen for the rest of the connection.
+                while sh.generation.load(Relaxed) == g_id {
+                    match pipeline(&sh, g_id, &ctx, &tx) {
+                        Ok(()) => break,
+                        Err(e) => {
+                            warn!(%e, "pipeline failed; restarting in 500 ms");
+                            sh.force_idr.store(true, Relaxed);
+                            std::thread::sleep(Duration::from_millis(500));
+                        }
+                    }
                 }
             })
             .expect("spawn pipeline");
-        Ok(Box::new(Updates { rx }))
+        Ok(Box::new(Updates {
+            rx,
+            sh: Arc::clone(&self.sh),
+            g_id,
+        }))
     }
 
     fn request_layout(&mut self, layout: DisplayControlMonitorLayout) {
@@ -154,6 +223,7 @@ impl RdpServerDisplay for Desk {
         let (w, h) = m.dimensions();
         let size = self.sh.clamp_size(w, h);
         info!(w, h, ?size, "layout request");
+        *self.sh.client_size.lock().unwrap() = Some(size);
         *self.sh.pending_layout.lock().unwrap() = Some(size);
         self.sh.wake();
     }
@@ -253,7 +323,12 @@ fn pipeline(
     let cfg = &sh.cfg;
     let mut x = XCapture::new(&cfg.display)?;
     let gfx = ctx.gfx_handle.clone();
-    let mut flow = Flow::new(cfg);
+    let (road, bounds) = sh.road();
+    let mut road_gen = sh.road_gen.load(Relaxed);
+    let mut flow = Flow::new(road, bounds, Instant::now())
+        .with_fixed(cfg.fixed_window, cfg.fixed_bitrate)
+        .with_max_bpp(cfg.max_bpp);
+    publish_road(sh, &flow);
     let mut enc: Option<H264> = None;
     let mut surface: Option<(u16, u16, u16)> = None;
     let mut damaged = true;
@@ -263,13 +338,12 @@ fn pipeline(
     let mut cursor_dirty = true;
     let mut last_idr = Instant::now();
     let mut recent: std::collections::VecDeque<Instant> = std::collections::VecDeque::new();
-    let min_interval = Duration::from_micros(1_000_000 / u64::from(cfg.max_fps.max(1)));
     let mut drain = [0u8; 64];
     sh.acks.lock().unwrap().clear();
-    if let Ok(n) = x.release_all_input() {
-        if n > 0 {
-            info!(n, "released keys/buttons left down by the previous connection");
-        }
+    if let Ok(n) = x.release_all_input(&sh.held)
+        && n > 0
+    {
+        info!(n, "released keys/buttons left down by the previous connection");
     }
     info!(g_id, egfx = gfx.is_some(), w = x.width, h = x.height, "pipeline start");
 
@@ -281,11 +355,46 @@ fn pipeline(
         }
         flow.expire(now);
 
-        if let Some((w, h)) = sh.pending_layout.lock().unwrap().take() {
-            if (w, h) != (x.width, x.height) {
-                if let Err(e) = xrandr_resize(&cfg.display, w, h) {
-                    warn!(%e, "resize");
+        // A road update moves the bounds at once; a smaller maximum size resizes the screen.
+        let g = sh.road_gen.load(Relaxed);
+        if g != road_gen {
+            road_gen = g;
+            let (road, bounds) = sh.road();
+            flow.set_road(road, bounds, now);
+            if let Some(e) = enc.as_mut() {
+                e.set_bitrate(flow.bitrate_kbps());
+            }
+            sh.stats.road_changes.fetch_add(1, Relaxed);
+            publish_road(sh, &flow);
+            info!(road = road.as_str(), ?bounds, "road update");
+            let client = *sh.client_size.lock().unwrap();
+            if let Some(c) = client {
+                *sh.pending_layout.lock().unwrap() = Some(c);
+            }
+        }
+        // Down-scaling (spec §3.1 item 7): at min_kbps with < 10 fps for 5 s one step down, back up after 30 s.
+        if let Some(step) = flow.scale(damaged, now) {
+            info!(step, kbps = flow.bitrate_kbps(), "scale step");
+            sh.stats.scale_step.store(step as u64, Relaxed);
+            let client = *sh.client_size.lock().unwrap();
+            let client = client.unwrap_or((x.width, x.height));
+            *sh.pending_layout.lock().unwrap() = Some(client);
+        }
+        let layout = sh.pending_layout.lock().unwrap().take();
+        let layout = layout.map(|c| target_size(c, &flow.bounds(), flow.scale_idx()));
+        if let Some((w, h)) = layout
+            && (w, h) != (x.width, x.height)
+        {
+            match xrandr_resize(&cfg.display, w, h) {
+                // Re-read the size now, not at the ConfigureNotify: a grab of the old size on a smaller
+                // screen fails.
+                Ok(()) => {
+                    if x.refresh_geometry()? {
+                        info!(w = x.width, h = x.height, "X screen resized (layout request)");
+                        damaged = true;
+                    }
                 }
+                Err(e) => warn!(%e, "resize"),
             }
         }
 
@@ -301,17 +410,20 @@ fn pipeline(
         }
         if ev.cursor || cursor_dirty {
             cursor_dirty = false;
-            if let Ok(c) = x.cursor() {
-                if c.width > 0 && c.height > 0 && c.width <= 96 && c.height <= 96 {
-                    let _ = tx.send(DisplayUpdate::RGBAPointer(RGBAPointer {
-                        cache_index: 0,
-                        width: c.width,
-                        height: c.height,
-                        hot_x: c.hot_x,
-                        hot_y: c.hot_y,
-                        data: c.bgra_bottom_up,
-                    }));
-                }
+            if let Ok(c) = x.cursor()
+                && c.width > 0
+                && c.height > 0
+                && c.width <= 96
+                && c.height <= 96
+            {
+                let _ = tx.send(DisplayUpdate::RGBAPointer(RGBAPointer {
+                    cache_index: 0,
+                    width: c.width,
+                    height: c.height,
+                    hot_x: c.hot_x,
+                    hot_y: c.hot_y,
+                    data: c.bgra_bottom_up,
+                }));
             }
         }
 
@@ -320,7 +432,10 @@ fn pipeline(
             if damaged && now.duration_since(last_frame) >= Duration::from_millis(100) {
                 x.damage_subtract()?;
                 let (w, h) = (x.width, x.height);
-                let data = x.capture()?.to_vec();
+                let Some(img) = x.capture()? else {
+                    continue;
+                };
+                let data = img.to_vec();
                 let _ = tx.send(DisplayUpdate::Bitmap(BitmapUpdate {
                     x: 0,
                     y: 0,
@@ -347,9 +462,11 @@ fn pipeline(
                 wait_fds(&[x.fd(), sh.wake_rx.as_raw_fd()], 50);
                 continue;
             }
-            let (w, h) = (x.width, x.height);
+            // H.264 4:2:0 needs even sizes; an odd X screen (resized from inside the desktop) is coded
+            // without its last column/row.
+            let (w, h) = even_size(x.width, x.height);
             let need_new = !matches!(surface, Some((_, sw, sh_)) if (sw, sh_) == (w, h))
-                || !surface.is_some_and(|(id, _, _)| server.get_surface(id).is_some());
+                || surface.is_none_or(|(id, _, _)| server.get_surface(id).is_none());
             if need_new {
                 if surface.is_some() || server.surface_ids().next().is_some() {
                     server.resize(w, h);
@@ -361,7 +478,8 @@ fn pipeline(
                     .ok_or_else(|| anyhow::anyhow!("create_surface"))?;
                 server.map_surface_to_output(id, 0, 0);
                 surface = Some((id, w, h));
-                flow.reset();
+                flow.reset_inflight();
+                flow.set_picture(w, h);
                 sh.force_idr.store(true, Relaxed);
                 damaged = true;
                 send_egfx(sh, &mut server);
@@ -396,20 +514,23 @@ fn pipeline(
             wait_fds(&[x.fd(), sh.wake_rx.as_raw_fd()], 200);
             continue;
         }
-        let since = now.duration_since(last_frame);
-        if since < min_interval {
-            x.flush()?;
-            wait_fds(
-                &[sh.wake_rx.as_raw_fd()],
-                ((min_interval - since).as_micros() / 1000) as i32 + 1,
-            );
-            continue;
-        }
-        if !flow.can_send(now) {
-            sh.stats.waits_window.fetch_add(1, Relaxed);
-            x.flush()?;
-            wait_fds(&[sh.wake_rx.as_raw_fd()], 20);
-            continue;
+        // Frame and byte windows, then pacing (frame interval, the last frame's time at the cap rate, the
+        // window spread over the RTT). Nothing is grabbed or encoded before the gate opens, so every
+        // encoded frame is sent and the newest picture is the one coded.
+        match flow.gate(now) {
+            Gate::Go => {}
+            Gate::Frames | Gate::Bytes => {
+                sh.stats.waits_window.fetch_add(1, Relaxed);
+                x.flush()?;
+                wait_fds(&[sh.wake_rx.as_raw_fd()], 20);
+                continue;
+            }
+            Gate::Pace(d) => {
+                sh.stats.waits_pace.fetch_add(1, Relaxed);
+                x.flush()?;
+                wait_fds(&[sh.wake_rx.as_raw_fd()], d.as_millis() as i32 + 1);
+                continue;
+            }
         }
 
         // Capture the newest picture (damage re-armed first, so a change during the grab triggers again).
@@ -417,16 +538,22 @@ fn pipeline(
             x.damage_subtract()?;
         }
         let t = Instant::now();
-        let (w, h) = (x.width, x.height);
-        let img = x.capture()?;
+        // A capture of a changed screen returns None (geometry re-read): the next pass makes the new
+        // surface first.
+        let stride = u32::from(x.width) * 4;
+        let (w, h) = even_size(x.width, x.height);
+        let Some(img) = x.capture()? else {
+            damaged = true;
+            continue;
+        };
         let capture_us = t.elapsed().as_micros() as u64;
 
         if enc.as_ref().is_none_or(|e| e.size() != (u32::from(w), u32::from(h))) {
             enc = Some(H264::new(
                 u32::from(w),
                 u32::from(h),
-                flow.bitrate_kbps,
-                cfg.max_fps,
+                flow.bitrate_kbps(),
+                flow.bounds().fps_cap,
                 cfg.threads,
                 cfg.screen_content,
                 cfg.rc_quality,
@@ -444,13 +571,16 @@ fn pipeline(
         {
             recent.pop_front();
         }
-        let gop_due =
-            cfg.gop_ms > 0 && damaged && recent.len() >= 5 && last_idr.elapsed() >= Duration::from_millis(cfg.gop_ms);
+        let gop_due = cfg.gop_ms > 0
+            && !sh.idr_on_request.load(Relaxed)
+            && damaged
+            && recent.len() >= 5
+            && last_idr.elapsed() >= Duration::from_millis(cfg.gop_ms);
         let idr = sh.force_idr.swap(false, Relaxed) || gop_due;
         if idr {
             last_idr = now;
         }
-        let (bits, convert_us, encode_us) = enc_ref.encode(img, u32::from(w) * 4, idr)?;
+        let (bits, convert_us, encode_us) = enc_ref.encode(img, stride, idr)?;
         let is_refine = !damaged && refine_due;
         damaged = false;
         if is_refine {
@@ -475,6 +605,13 @@ fn pipeline(
         match server.try_send_avc420_frame(sid, &bits, &[region], ts) {
             Ok(fid) => {
                 flow.on_sent(fid, bits.len(), Instant::now());
+                // The per-frame byte budget (spec §3.1): measured here; enforcing it in the encoder
+                // (IDR slices, max frame size) is the M3 phase 2 part.
+                if idr && bits.len() > flow.idr_budget(now) {
+                    sh.stats.idr_over_budget.fetch_add(1, Relaxed);
+                } else if !idr && bits.len() > 2 * flow.frame_budget(now) {
+                    sh.stats.frames_over_budget.fetch_add(1, Relaxed);
+                }
                 send_egfx(sh, &mut server);
                 drop(server);
                 let s = &sh.stats;
@@ -490,10 +627,10 @@ fn pipeline(
                     s.refine_frames.fetch_add(1, Relaxed);
                 }
                 s.inflight.store(flow.inflight() as u64, Relaxed);
-                s.window.store(u64::from(flow.window_frames()), Relaxed);
+                s.window.store(u64::from(flow.window_frames(Instant::now())), Relaxed);
                 s.srtt_us.store((flow.srtt_ms() * 1000.0) as u64, Relaxed);
                 s.min_rtt_us.store((flow.min_rtt_ms() * 1000.0) as u64, Relaxed);
-                s.bitrate_kbps.store(u64::from(flow.bitrate_kbps), Relaxed);
+                s.bitrate_kbps.store(u64::from(flow.bitrate_kbps()), Relaxed);
             }
             Err(e) => {
                 // The encoded picture was not sent: the next one must not reference it.
@@ -502,7 +639,29 @@ fn pipeline(
             }
         }
     }
-    let _ = x.release_all_input();
-    info!(g_id, "pipeline stop");
+    let released = x.release_all_input(&sh.held).unwrap_or(0);
+    info!(g_id, released, "pipeline stop");
     Ok(())
+}
+
+fn publish_road(sh: &Shared, flow: &Flow) {
+    *sh.stats.road.lock().unwrap() = flow.road().as_str().to_string();
+    sh.stats.cap_kbps.store(u64::from(flow.bounds().cap_kbps), Relaxed);
+    sh.stats.scale_step.store(flow.scale_idx() as u64, Relaxed);
+}
+
+/// The largest even size inside (w, h): H.264 4:2:0 needs even dimensions.
+fn even_size(w: u16, h: u16) -> (u16, u16) {
+    (w & !1, h & !1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn even_sizes() {
+        assert_eq!(even_size(1920, 1080), (1920, 1080));
+        assert_eq!(even_size(1365, 767), (1364, 766));
+    }
 }

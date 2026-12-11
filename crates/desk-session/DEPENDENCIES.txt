@@ -1,0 +1,45 @@
+desk-session: dependencies and runtime needs, handed to B1f (owner of the workspace Cargo.toml/Cargo.lock).
+Owner of this file: B1s. Each line: crate = version/features -> why. "now" = already in the workspace as seeded.
+
+## Cargo (target_os = "linux" only; the crate is empty elsewhere)
+
+now   ironrdp-server, -egfx, -cliprdr, -rdpsnd, -dvc, -svc, -pdu, -displaycontrol, -core @ IRONRDP-COMMIT
+      (530d843; features of ironrdp-server: egfx, helper, rustls-ring, rayon)
+now   openh264 0.9 (default-features = false, "source"), openh264-sys2 =0.9.10  -> default encoder, SetOption
+now   yuv 0.8            -> BGRX -> I420 BT.709 full range
+now   x11rb 0.13 (shm, damage, xtest, xfixes, randr) -> capture, input, cursor, clipboard owner events
+now   tokio 1 (full), async-trait 0.1, futures-util 0.3, libc 0.2, tracing 0.1, anyhow 1, serde 1, serde_json 1
+now   rustls 0.23 (ring) -> the RDP TLS identity of TransportTls::AlreadyDone (`ring::default_provider` is
+      deprecated in the locked rustls; allowed locally with a note, nothing on the wire uses it)
+now   desk-rdcleanpath (workspace path dep)  -> serve_own: answers the RDCleanPath request the front handed
+      over (session socket API v1), X.224 to ironrdp-server, then the splice
+now   toml 0.9          -> `--config /etc/pod-desk/front.toml` (session_user, bounds.min_kbps, encoder)
+now   base64 0.22       -> rdcleanpath_req / ws_leftover in `attach`
+removed  tokio-rustls (unused)
+optional, feature `proto-front` (benches only, never in a release): axum 0.8 (ws), tower-http 0.6 (fs),
+      rand 0.9, ironrdp-rdcleanpath -> the prototype's HTTP front (proto_web.rs). Bench binaries are built
+      with `cargo build --release -p pod-desk --features desk-session/proto-front`.
+no new crate for the WebSocket of the passed fd: ws.rs frames RFC 6455 itself (server side, ~150 lines).
+
+Cargo.lock: B1f, please let cargo refresh desk-session's entry (adds "desk-rdcleanpath" and "toml", drops
+"tokio-rustls"; no new package in the lock). Branch b1s does not commit Cargo.lock.
+
+M5    libloading 0.8    -> x264 by dlopen (sonames from front.toml `x264_sonames`); no link-time x264.
+
+No new dependency for M1 or for flow control 2.0 (`flow2.rs` is std only).
+
+## Run time on the machine (image / host.sh `desk` unit)
+
+- X server: tigervnc-standalone-server (Xtigervnc as a headless X server, `-rfbport -1`), x11-xserver-utils
+  (xrandr: the session resizes the screen with it), x11-utils (xdpyinfo, used by the desktop script).
+- Desktop: xfce4, xfce4-terminal, dbus-x11, fonts-dejavu; compositing, cursor blink, screensaver, DPMS off;
+  X autorepeat off (`xset -r`: the browser repeats keys).
+- Audio: pulseaudio + pulseaudio-utils (`parec` reads the monitor for RDPSND).
+- Clipboard: xclip.
+- Optional x264 (M5): libx264-163 (Ubuntu 22.04) or libx264-164 (Debian 13).
+- openssl (the CLI): the session makes its self-signed RDP identity at each start in /run/pod-desk-USER/
+  (rdp-cert.pem, rdp-key.pem) unless --cert/--key are given. Nothing verifies it (TLS-only RDP inside
+  tailscaled's TLS).
+- Units: `pod-desk session --config /etc/pod-desk/front.toml --user %i` works as shipped (the unit needs no
+  change); the display comes from POD_DESK_DISPLAY (desktop-%i.env), then DISPLAY, then :51. The session needs XDG_RUNTIME_DIR of the session user (lingering), and runs as that user
+  (`agent`); it never needs root. Memory target A9: session <= 80 MB RSS.

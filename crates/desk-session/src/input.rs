@@ -1,6 +1,9 @@
 //! Input injection with XTest: RDP scancodes (set 1) -> evdev codes -> X keycodes (+8),
 //! Unicode key events through a spare keycode remapped on the fly (as xdotool does).
 
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
 use anyhow::Context as _;
 use ironrdp_server::{KeyboardEvent, MouseButton, MouseEvent, RdpServerInputHandler};
 use tracing::warn;
@@ -10,8 +13,38 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
+/// Keys (X keycodes) and buttons this server pressed and has not released yet. A browser that vanishes
+/// mid-keypress (crash, tab closed, session taken over) never sends the release; the pipeline releases
+/// everything held when a connection starts and when it ends (`XCapture::release_all_input`).
+#[derive(Default, Debug)]
+pub struct Held {
+    pub keys: BTreeSet<u8>,
+    pub buttons: BTreeSet<u8>,
+}
+
+impl Held {
+    fn key(&mut self, code: u8, pressed: bool) {
+        if pressed {
+            self.keys.insert(code);
+        } else {
+            self.keys.remove(&code);
+        }
+    }
+
+    fn button(&mut self, b: u8, pressed: bool) {
+        if pressed {
+            self.buttons.insert(b);
+        } else {
+            self.buttons.remove(&b);
+        }
+    }
+}
+
+pub type HeldRef = Arc<Mutex<Held>>;
+
 pub struct Input {
     conn: RustConnection,
+    held: HeldRef,
     root: u32,
     spare: u8,
     x: u16,
@@ -19,7 +52,7 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn new(display: &str) -> anyhow::Result<Self> {
+    pub fn new(display: &str, held: HeldRef) -> anyhow::Result<Self> {
         let (conn, screen) = x11rb::connect(Some(display)).context("input: connect to X")?;
         let root = conn.setup().roots[screen].root;
         let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
@@ -35,6 +68,7 @@ impl Input {
             .unwrap_or(max);
         Ok(Self {
             conn,
+            held,
             root,
             spare,
             x: 0,
@@ -46,6 +80,14 @@ impl Input {
         let _ = self
             .conn
             .xtest_fake_input(kind, detail, 0, self.root, self.x as i16, self.y as i16, 0);
+        let mut held = self.held.lock().unwrap();
+        match kind {
+            xproto::KEY_PRESS_EVENT => held.key(detail, true),
+            xproto::KEY_RELEASE_EVENT => held.key(detail, false),
+            xproto::BUTTON_PRESS_EVENT => held.button(detail, true),
+            xproto::BUTTON_RELEASE_EVENT => held.button(detail, false),
+            _ => {}
+        }
     }
 
     fn motion(&mut self, x: u16, y: u16) {
@@ -163,5 +205,31 @@ impl RdpServerInputHandler for Input {
         if let Err(e) = self.conn.flush() {
             warn!(%e, "X input flush");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_tracks_press_and_release() {
+        let mut h = Held::default();
+        h.key(38, true);
+        h.key(50, true);
+        h.key(38, false);
+        h.button(1, true);
+        h.button(9, true);
+        h.button(1, false);
+        assert_eq!(h.keys.iter().copied().collect::<Vec<_>>(), vec![50]);
+        assert_eq!(h.buttons.iter().copied().collect::<Vec<_>>(), vec![9]);
+    }
+
+    #[test]
+    fn scancodes() {
+        assert_eq!(evdev(0x1E, false), Some(0x1E)); // A
+        assert_eq!(evdev(0x1D, true), Some(97)); // Right Ctrl
+        assert_eq!(evdev(0x59, false), None);
+        assert_eq!(evdev(0x5B, true), Some(125)); // Left Meta
     }
 }

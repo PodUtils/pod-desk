@@ -25,6 +25,15 @@ pub struct Stats {
     pub audio_bytes: AtomicU64,
     pub audio_waves: AtomicU64,
     pub client_decode_us: AtomicU64,
+    /// Flow control 2.0: road switches seen, the scale step (0 = the client's size), the road's cap, and the
+    /// frames over their byte budget (IDR over 4x, P-frames over 2x).
+    pub road_changes: AtomicU64,
+    pub scale_step: AtomicU64,
+    pub cap_kbps: AtomicU64,
+    pub idr_over_budget: AtomicU64,
+    pub frames_over_budget: AtomicU64,
+    pub waits_pace: AtomicU64,
+    pub road: Mutex<String>,
     pub path: Mutex<String>,
     pub user: Mutex<String>,
 }
@@ -53,6 +62,13 @@ impl Stats {
             "audio_bytes": g(&self.audio_bytes),
             "audio_waves": g(&self.audio_waves),
             "client_decode_us": g(&self.client_decode_us),
+            "road_changes": g(&self.road_changes),
+            "scale_step": g(&self.scale_step),
+            "cap_kbps": g(&self.cap_kbps),
+            "idr_over_budget": g(&self.idr_over_budget),
+            "frames_over_budget": g(&self.frames_over_budget),
+            "waits_pace": g(&self.waits_pace),
+            "road": self.road.lock().unwrap().clone(),
             "path": self.path.lock().unwrap().clone(),
             "user": self.user.lock().unwrap().clone(),
         })

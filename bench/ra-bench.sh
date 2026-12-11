@@ -4,7 +4,7 @@
 # session and its X server in a 2-vCPU cgroup (size m).
 #
 # Run from the PC inside B1f's bed-linux.sh (the test node in netns rabench; env RA_NETNS, RA_SOCKS):
-#   deploy/build/bed-linux.sh run -- env BIN=~/b1s/pod-desk TAG=baseline bash -s < bench/ra-bench.sh
+#   deploy/build/bed-linux.sh run --lock -- env BIN=~/b1s/pod-desk TAG=baseline bash -s < bench/ra-bench.sh
 #
 # Env: BIN (the pod-desk binary, default ~/b1s/target/release/pod-desk), TAG (result name), ROWS (default
 # "idle drag probe video"), PROFILES (netem profiles, default "direct"), SECS (20), QUOTA (CPUQuota of the
@@ -32,9 +32,12 @@ X="sudo -u $U env DISPLAY=$DISP XDG_RUNTIME_DIR=/run/user/$UIDA HOME=/home/$U"
 say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
 mkdir -p "$OUT"
 
-exec 9>/var/lock/ra-bench.lock
-say "waiting for the bench lock"
-flock -x 9
+# `bed-linux.sh run --lock` holds the lock from the PC (RA_LOCK_HELD=1), from before the test node starts.
+if [ "${RA_LOCK_HELD:-0}" != 1 ]; then
+  exec 9>/var/lock/ra-bench.lock
+  say "waiting for the bench lock"
+  flock -x 9
+fi
 say "start: $TAG, bin $BIN, rows [$ROWS], profiles [$PROFILES], quota $QUOTA, out $OUT"
 
 netem() {

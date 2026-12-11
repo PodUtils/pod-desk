@@ -11,8 +11,6 @@ mod clip;
 mod desk;
 mod encoder;
 mod flow;
-#[allow(dead_code)] // wired in M3
-mod flow2;
 mod input;
 mod proto_web;
 mod stats;
@@ -39,10 +37,13 @@ pub struct Config {
     pub key: PathBuf,
     /// Tailscale logins allowed; empty = any user login tailscale serve passes through.
     pub allow_users: Vec<String>,
-    pub max_fps: u32,
-    pub max_kbps: u32,
-    pub min_kbps: u32,
-    pub start_kbps: u32,
+    /// The road of the connection until the front says otherwise (M2: the session socket API's `road`).
+    /// Its bounds are the spec's table (§3.1 item 4); the four options below override single values.
+    pub road: flow::Road,
+    pub max_fps: Option<u32>,
+    pub max_kbps: Option<u32>,
+    pub min_kbps: Option<u32>,
+    pub start_kbps: Option<u32>,
     /// Fixed frames-in-flight window (e.g. 3 = upstream's default); None = adaptive (RTT x fps).
     pub fixed_window: Option<u32>,
     /// Disable the delay-based bitrate controller (bitrate stays at start_kbps).
@@ -69,10 +70,11 @@ impl Config {
             cert: "cert.pem".into(),
             key: "key.pem".into(),
             allow_users: Vec::new(),
-            max_fps: 60,
-            max_kbps: 20_000,
-            min_kbps: 500,
-            start_kbps: 6_000,
+            road: flow::Road::Unknown,
+            max_fps: None,
+            max_kbps: None,
+            min_kbps: None,
+            start_kbps: None,
             fixed_window: None,
             fixed_bitrate: false,
             threads: 4,
@@ -94,10 +96,11 @@ impl Config {
                 "--cert" => c.cert = val()?.into(),
                 "--key" => c.key = val()?.into(),
                 "--allow" => c.allow_users = val()?.split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
-                "--max-fps" => c.max_fps = val()?.parse()?,
-                "--max-kbps" => c.max_kbps = val()?.parse()?,
-                "--min-kbps" => c.min_kbps = val()?.parse()?,
-                "--start-kbps" => c.start_kbps = val()?.parse()?,
+                "--road" => c.road = val()?.parse()?,
+                "--max-fps" => c.max_fps = Some(val()?.parse()?),
+                "--max-kbps" => c.max_kbps = Some(val()?.parse()?),
+                "--min-kbps" => c.min_kbps = Some(val()?.parse()?),
+                "--start-kbps" => c.start_kbps = Some(val()?.parse()?),
                 "--window" => c.fixed_window = Some(val()?.parse()?),
                 "--fixed-bitrate" => c.fixed_bitrate = true,
                 "--threads" => c.threads = val()?.parse()?,
@@ -109,6 +112,27 @@ impl Config {
             }
         }
         Ok(c)
+    }
+}
+
+impl Config {
+    /// The bounds of the configured road, with the single-value overrides applied.
+    pub fn bounds(&self) -> flow::Bounds {
+        let mut b = flow::Bounds::default_for(self.road);
+        if let Some(v) = self.max_fps {
+            b.fps_cap = v.max(1);
+        }
+        if let Some(v) = self.max_kbps {
+            b.cap_kbps = v;
+        }
+        if let Some(v) = self.min_kbps {
+            b.min_kbps = v;
+        }
+        if let Some(v) = self.start_kbps {
+            b.start_kbps = v;
+        }
+        b.min_kbps = b.min_kbps.min(b.cap_kbps);
+        b
     }
 }
 

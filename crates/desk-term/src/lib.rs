@@ -108,17 +108,15 @@ pub mod tmux {
                 return Ok(Started::Unit);
             }
             tracing::warn!(user = %self.user, "pod-desk-tmux.service did not start; using the fallback unit");
-            let _ = Command::new("systemctl")
-                .args([
-                    "--user",
-                    "-M",
-                    &machine,
-                    "reset-failed",
-                    "pod-desk-tmux-fallback.service",
-                ])
-                .stdin(Stdio::null())
-                .status()
-                .await;
+            // A fallback unit left from before (another socket, an older version) would make the name taken;
+            // our socket is not up, so it serves nothing here: stop it first.
+            for verb in ["stop", "reset-failed"] {
+                let _ = Command::new("systemctl")
+                    .args(["--user", "-M", &machine, verb, "pod-desk-tmux-fallback.service"])
+                    .stdin(Stdio::null())
+                    .status()
+                    .await;
+            }
             let st = Command::new("systemd-run")
                 .args([
                     "--user",

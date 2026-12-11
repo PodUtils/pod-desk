@@ -65,7 +65,9 @@ sleep 2
 $X setsid -f xfce4-terminal --title=pdterm --dynamic-title-mode=none --geometry=100x30 >/dev/null 2>&1
 sleep 2
 $X xdotool search --name pdterm windowmove 100 100 windowactivate >/dev/null 2>&1
-slog() { sudo journalctl -u ra-b1s-session --no-pager -o short-precise "$@"; }
+T0=$(date +%s)
+# This run's journal only (the transient unit's name repeats across runs).
+slog() { sudo journalctl -u ra-b1s-session --no-pager -o short-precise --since "@$T0"; }
 # Each driver runs as a direct child (so $! is node's pid, which names its Chrome profile pd-func-PID),
 # closes the lock descriptors, and has its own time limit.
 func() { timeout -k 5 120 "$NODE" "$HOME/b1s/driver/func.mjs" --url "$URL" "$@" 8>&- 9>&-; }
@@ -75,14 +77,14 @@ say "check 1: stuck key"
 timeout -k 5 120 "$NODE" "$HOME/b1s/driver/func.mjs" --url "$URL" --mode stuckkey > "$OUT/f-stuck.txt" 2>&1 8>&- 9>&- &
 drv=$!
 for _ in $(seq 300); do grep -q HOLDING "$OUT/f-stuck.txt" && break; sleep 0.1; done
-t_kill=$(date +%s.%N)
+t_kill=$(date +%T.%N)
 npid=$(pgrep -P "$drv" -f func.mjs | head -1)
 # Chrome dies first (as a crashed browser would), then its driver.
 pkill -9 -f "pd-func-${npid:-none}"; kill -9 "${npid:-$drv}" "$drv" 2>/dev/null; wait "$drv" 2>/dev/null
 sleep 3
-stop=$(slog --since "@${t_kill%.*}" | grep -m1 'pipeline stop')
-ended=$(slog --since "@${t_kill%.*}" | grep -m1 'connection ended')
-say "after kill: ${ended:-NO 'connection ended'} | ${stop:-NO pipeline stop}"
+stop=$(slog | grep -m1 'pipeline stop g_id')
+ended=$(slog | grep -m1 'connection ended')
+say "killed at ${t_kill:0:12}; after: ${ended:-NO 'connection ended'} | ${stop:-NO pipeline stop}"
 if [[ $stop =~ released=([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge 1 ]; then say "CHECK1 PASS released ${BASH_REMATCH[1]} at disconnect"; else say "CHECK1 FAIL"; fi
 
 # (2) resize sequence
@@ -115,6 +117,6 @@ if [[ $surf == *"w=1364 h=766"* ]] && [ "$f0" = 0 ]; then say "CHECK3 PASS"; els
 
 # (4) modes
 modes1=$($X xrandr --current | grep -c '^ ')
-say "mode lines before $modes0, after $modes1"
+say "mode lines before $modes0, after $modes1: $($X xrandr --current | awk '/^ /{printf "%s ", $1}')"
 slog > "$OUT/session.log"
 say "done: $OUT"

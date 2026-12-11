@@ -184,4 +184,10 @@ setInterval(() => {
     }
 }, 1000);
 
-loop();
+// The Terminal view (#term) is term.js's; the desktop starts only in the Desktop view.
+if (location.hash.startsWith('#term')) {
+    $('status').textContent = '';
+    $('bar').hidden = true;
+} else {
+    loop();
+}

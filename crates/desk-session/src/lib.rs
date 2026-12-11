@@ -126,7 +126,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let shared = desk::Shared::new(cfg.clone(), Arc::clone(&stats))?;
     let display = desk::Desk::new(Arc::clone(&shared));
     let gfx = desk::GfxFactory::new(Arc::clone(&shared));
-    let input = input::Input::new(&cfg.display)?;
+    let input = input::Input::new(&cfg.display, Arc::clone(&shared.held))?;
     let clip = clip::ClipFactory::new(cfg.display.clone());
     let sound = audio::SoundFactory::new(cfg.audio, Arc::clone(&stats));
 

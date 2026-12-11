@@ -150,9 +150,12 @@ impl XCapture {
         Ok(true)
     }
 
-    /// Grabs the whole root window into the SHM segment: BGRX, stride width*4.
-    pub fn capture(&mut self) -> anyhow::Result<&[u8]> {
-        self.conn
+    /// Grabs the whole root window into the SHM segment: BGRX, stride width*4. `None` when the X screen
+    /// changed size under us (the grab of the old size fails with BadMatch): the geometry is re-read and
+    /// the caller tries again on its next pass, so a resize race never ends the pipeline.
+    pub fn capture(&mut self) -> anyhow::Result<Option<&[u8]>> {
+        let reply = self
+            .conn
             .shm_get_image(
                 self.root,
                 0,
@@ -164,38 +167,54 @@ impl XCapture {
                 self.seg,
                 0,
             )?
-            .reply()
-            .context("ShmGetImage")?;
+            .reply();
+        match reply {
+            Ok(_) => {}
+            Err(x11rb::errors::ReplyError::X11Error(e)) => {
+                tracing::info!(?e.error_kind, w = self.width, h = self.height, "grab refused (screen resized?); re-reading the size");
+                self.refresh_geometry()?;
+                return Ok(None);
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context("ShmGetImage")),
+        }
         // SAFETY: the server has written the image before replying; len matches the mapping.
-        Ok(unsafe { std::slice::from_raw_parts(self.ptr, self.len) })
+        Ok(Some(unsafe { std::slice::from_raw_parts(self.ptr, self.len) }))
     }
 
-    /// Releases every key and mouse button X believes is down. A browser that vanishes mid-keypress
-    /// (crash, tab closed, session taken over) never sends the release, and the key would stay held.
-    pub fn release_all_input(&self) -> anyhow::Result<usize> {
+    /// Releases every key and mouse button that is down: what this server pressed and never released
+    /// (`held`, which also covers buttons 6-9 that the core pointer mask does not show), and whatever X
+    /// believes is down (keymap, buttons 1-5). A browser that vanishes mid-keypress (crash, tab closed,
+    /// session taken over) never sends the release, and the key would stay held.
+    pub fn release_all_input(&self, held: &std::sync::Mutex<crate::input::Held>) -> anyhow::Result<usize> {
         use x11rb::protocol::xtest::ConnectionExt as _;
-        let keys = self.conn.query_keymap()?.reply()?.keys;
-        let mut n = 0;
-        for (i, byte) in keys.iter().enumerate() {
+        let (mut keys, mut buttons) = {
+            let mut h = held.lock().unwrap();
+            (std::mem::take(&mut h.keys), std::mem::take(&mut h.buttons))
+        };
+        let map = self.conn.query_keymap()?.reply()?.keys;
+        for (i, byte) in map.iter().enumerate() {
             for bit in 0..8 {
                 if byte & (1 << bit) != 0 {
-                    let kc = (i * 8 + bit) as u8;
-                    self.conn
-                        .xtest_fake_input(xproto::KEY_RELEASE_EVENT, kc, 0, self.root, 0, 0, 0)?;
-                    n += 1;
+                    keys.insert((i * 8 + bit) as u8);
                 }
             }
         }
         let mask = u16::from(self.conn.query_pointer(self.root)?.reply()?.mask);
-        for (b, m) in [(1u8, 0x100u16), (2, 0x200), (3, 0x400)] {
+        for (b, m) in [(1u8, 0x100u16), (2, 0x200), (3, 0x400), (4, 0x800), (5, 0x1000)] {
             if mask & m != 0 {
-                self.conn
-                    .xtest_fake_input(xproto::BUTTON_RELEASE_EVENT, b, 0, self.root, 0, 0, 0)?;
-                n += 1;
+                buttons.insert(b);
             }
         }
+        for &kc in &keys {
+            self.conn
+                .xtest_fake_input(xproto::KEY_RELEASE_EVENT, kc, 0, self.root, 0, 0, 0)?;
+        }
+        for &b in &buttons {
+            self.conn
+                .xtest_fake_input(xproto::BUTTON_RELEASE_EVENT, b, 0, self.root, 0, 0, 0)?;
+        }
         self.conn.flush()?;
-        Ok(n)
+        Ok(keys.len() + buttons.len())
     }
 
     pub fn cursor(&self) -> anyhow::Result<Cursor> {
@@ -241,8 +260,14 @@ pub fn wait_fds(fds: &[RawFd], timeout_ms: i32) {
     unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, timeout_ms) };
 }
 
-/// Resizes the X screen with RandR (Xvnc accepts any size through a new mode).
+/// One xrandr change at a time in this process: the initial size (a tokio blocking task) and a layout
+/// request (the pipeline thread) can otherwise race, and two `--newmode`/`--output` sequences interleave.
+static XRANDR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Resizes the X screen with RandR (Xvnc accepts any size through a new mode). The modes this server
+/// added before (`pdWxH`) and no longer uses are deleted, so the mode list does not grow per resize.
 pub fn xrandr_resize(display: &str, width: u16, height: u16) -> anyhow::Result<()> {
+    let _guard = XRANDR.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let name = format!("pd{width}x{height}");
     let run = |args: &[&str]| {
         std::process::Command::new("xrandr")
@@ -251,24 +276,95 @@ pub fn xrandr_resize(display: &str, width: u16, height: u16) -> anyhow::Result<(
             .stderr(std::process::Stdio::null())
             .status()
     };
-    let output = current_output(display).unwrap_or_else(|| "VNC-0".into());
-    let (w, h) = (width.to_string(), height.to_string());
-    let _ = run(&["--newmode", &name, "0", &w, &w, &w, &w, &h, &h, &h, &h]);
-    let _ = run(&["--addmode", &output, &name]);
+    let current = xrandr_current(display);
+    let (output, modes) = current.as_deref().map(parse_xrandr).unwrap_or_default();
+    let output = output.unwrap_or_else(|| "VNC-0".into());
+    if !modes.iter().any(|m| m.name == name) {
+        let (w, h) = (width.to_string(), height.to_string());
+        let _ = run(&["--newmode", &name, "0", &w, &w, &w, &w, &h, &h, &h, &h]);
+        let _ = run(&["--addmode", &output, &name]);
+    }
     let st = run(&["--output", &output, "--mode", &name])?;
     anyhow::ensure!(st.success(), "xrandr --mode {name} failed");
+    for m in modes
+        .iter()
+        .filter(|m| m.name.starts_with("pd") && m.name != name && !m.current)
+    {
+        let _ = run(&["--delmode", &output, &m.name]);
+        let _ = run(&["--rmmode", &m.name]);
+    }
     Ok(())
 }
 
-fn current_output(display: &str) -> Option<String> {
+fn xrandr_current(display: &str) -> Option<String> {
     let out = std::process::Command::new("xrandr")
         .env("DISPLAY", display)
         .arg("--current")
         .output()
         .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find(|l| l.contains(" connected"))
-        .and_then(|l| l.split_whitespace().next())
-        .map(String::from)
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Mode {
+    name: String,
+    current: bool,
+}
+
+/// The first connected output of `xrandr --current` and its modes.
+fn parse_xrandr(text: &str) -> (Option<String>, Vec<Mode>) {
+    let mut output = None;
+    let mut modes = Vec::new();
+    for line in text.lines() {
+        if !line.starts_with(' ') {
+            if output.is_some() {
+                break;
+            }
+            if line.contains(" connected") {
+                output = line.split_whitespace().next().map(String::from);
+            }
+            continue;
+        }
+        if output.is_some()
+            && let Some(name) = line.split_whitespace().next()
+        {
+            modes.push(Mode {
+                name: name.to_string(),
+                current: line.contains('*'),
+            });
+        }
+    }
+    (output, modes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_xvnc_output() {
+        let t = [
+            "Screen 0: minimum 32 x 32, current 1600 x 900, maximum 32768 x 32768",
+            "VNC-0 connected primary 1600x900+0+0 0mm x 0mm",
+            "   1920x1080     60.00 +",
+            "   pd1600x900     0.00*",
+            "   pd1280x720     0.00  ",
+            "DUMMY disconnected",
+            "   640x480 60.00",
+        ]
+        .join("\n");
+        let t = t.as_str();
+        let (out, modes) = parse_xrandr(t);
+        assert_eq!(out.as_deref(), Some("VNC-0"));
+        let names: Vec<_> = modes.iter().map(|m| (m.name.as_str(), m.current)).collect();
+        assert_eq!(
+            names,
+            vec![("1920x1080", false), ("pd1600x900", true), ("pd1280x720", false)]
+        );
+    }
+
+    #[test]
+    fn no_connected_output() {
+        assert_eq!(parse_xrandr("Screen 0: minimum 1 x 1\n"), (None, vec![]));
+    }
 }

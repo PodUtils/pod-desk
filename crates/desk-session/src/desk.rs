@@ -24,6 +24,7 @@ use x11rb::connection::Connection as _;
 use crate::Config;
 use crate::encoder::H264;
 use crate::flow::Flow;
+use crate::input::HeldRef;
 use crate::stats::Stats;
 use crate::xconn::{XCapture, wait_fds, xrandr_resize};
 
@@ -37,6 +38,8 @@ pub struct Shared {
     acks: Mutex<Vec<(u32, Instant)>>,
     wake_tx: UnixStream,
     wake_rx: UnixStream,
+    /// What the input handler holds down; released when a connection starts and ends.
+    pub(crate) held: HeldRef,
 }
 
 impl Shared {
@@ -54,6 +57,7 @@ impl Shared {
             acks: Mutex::new(Vec::new()),
             wake_tx,
             wake_rx,
+            held: HeldRef::default(),
         }))
     }
 
@@ -93,6 +97,26 @@ impl Desk {
 
 struct Updates {
     rx: UnboundedReceiver<DisplayUpdate>,
+    sh: Arc<Shared>,
+    g_id: u64,
+}
+
+/// ironrdp-server drops the updates receiver when the connection's client loop ends (disconnect,
+/// preemption, deactivation-reactivation). That ends this connection's pipeline at once, which releases
+/// every key and button the connection held. A newer connection has already moved the generation on, so
+/// the exchange fails and its pipeline is left alone.
+impl Drop for Updates {
+    fn drop(&mut self) {
+        if self
+            .sh
+            .generation
+            .compare_exchange(self.g_id, self.g_id + 1, Relaxed, Relaxed)
+            .is_ok()
+        {
+            info!(g_id = self.g_id, "connection ended: pipeline stops");
+            self.sh.wake();
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -134,12 +158,25 @@ impl RdpServerDisplay for Desk {
         std::thread::Builder::new()
             .name(format!("pipeline-{g_id}"))
             .spawn(move || {
-                if let Err(e) = pipeline(&sh, g_id, &ctx, &tx) {
-                    warn!(%e, "pipeline ended");
+                // A failed pipeline (an X error) restarts while its connection lives, with a fresh IDR,
+                // instead of leaving the picture frozen for the rest of the connection.
+                while sh.generation.load(Relaxed) == g_id {
+                    match pipeline(&sh, g_id, &ctx, &tx) {
+                        Ok(()) => break,
+                        Err(e) => {
+                            warn!(%e, "pipeline failed; restarting in 500 ms");
+                            sh.force_idr.store(true, Relaxed);
+                            std::thread::sleep(Duration::from_millis(500));
+                        }
+                    }
                 }
             })
             .expect("spawn pipeline");
-        Ok(Box::new(Updates { rx }))
+        Ok(Box::new(Updates {
+            rx,
+            sh: Arc::clone(&self.sh),
+            g_id,
+        }))
     }
 
     fn request_layout(&mut self, layout: DisplayControlMonitorLayout) {
@@ -266,7 +303,7 @@ fn pipeline(
     let min_interval = Duration::from_micros(1_000_000 / u64::from(cfg.max_fps.max(1)));
     let mut drain = [0u8; 64];
     sh.acks.lock().unwrap().clear();
-    if let Ok(n) = x.release_all_input()
+    if let Ok(n) = x.release_all_input(&sh.held)
         && n > 0
     {
         info!(n, "released keys/buttons left down by the previous connection");
@@ -284,9 +321,18 @@ fn pipeline(
         let layout = sh.pending_layout.lock().unwrap().take();
         if let Some((w, h)) = layout
             && (w, h) != (x.width, x.height)
-            && let Err(e) = xrandr_resize(&cfg.display, w, h)
         {
-            warn!(%e, "resize");
+            match xrandr_resize(&cfg.display, w, h) {
+                // Re-read the size now, not at the ConfigureNotify: a grab of the old size on a smaller
+                // screen fails.
+                Ok(()) => {
+                    if x.refresh_geometry()? {
+                        info!(w = x.width, h = x.height, "X screen resized (layout request)");
+                        damaged = true;
+                    }
+                }
+                Err(e) => warn!(%e, "resize"),
+            }
         }
 
         let ev = x.drain()?;
@@ -323,7 +369,10 @@ fn pipeline(
             if damaged && now.duration_since(last_frame) >= Duration::from_millis(100) {
                 x.damage_subtract()?;
                 let (w, h) = (x.width, x.height);
-                let data = x.capture()?.to_vec();
+                let Some(img) = x.capture()? else {
+                    continue;
+                };
+                let data = img.to_vec();
                 let _ = tx.send(DisplayUpdate::Bitmap(BitmapUpdate {
                     x: 0,
                     y: 0,
@@ -350,7 +399,9 @@ fn pipeline(
                 wait_fds(&[x.fd(), sh.wake_rx.as_raw_fd()], 50);
                 continue;
             }
-            let (w, h) = (x.width, x.height);
+            // H.264 4:2:0 needs even sizes; an odd X screen (resized from inside the desktop) is coded
+            // without its last column/row.
+            let (w, h) = even_size(x.width, x.height);
             let need_new = !matches!(surface, Some((_, sw, sh_)) if (sw, sh_) == (w, h))
                 || surface.is_none_or(|(id, _, _)| server.get_surface(id).is_none());
             if need_new {
@@ -420,8 +471,14 @@ fn pipeline(
             x.damage_subtract()?;
         }
         let t = Instant::now();
-        let (w, h) = (x.width, x.height);
-        let img = x.capture()?;
+        // A capture of a changed screen returns None (geometry re-read): the next pass makes the new
+        // surface first.
+        let stride = u32::from(x.width) * 4;
+        let (w, h) = even_size(x.width, x.height);
+        let Some(img) = x.capture()? else {
+            damaged = true;
+            continue;
+        };
         let capture_us = t.elapsed().as_micros() as u64;
 
         if enc.as_ref().is_none_or(|e| e.size() != (u32::from(w), u32::from(h))) {
@@ -453,7 +510,7 @@ fn pipeline(
         if idr {
             last_idr = now;
         }
-        let (bits, convert_us, encode_us) = enc_ref.encode(img, u32::from(w) * 4, idr)?;
+        let (bits, convert_us, encode_us) = enc_ref.encode(img, stride, idr)?;
         let is_refine = !damaged && refine_due;
         damaged = false;
         if is_refine {
@@ -505,7 +562,23 @@ fn pipeline(
             }
         }
     }
-    let _ = x.release_all_input();
+    let _ = x.release_all_input(&sh.held);
     info!(g_id, "pipeline stop");
     Ok(())
+}
+
+/// The largest even size inside (w, h): H.264 4:2:0 needs even dimensions.
+fn even_size(w: u16, h: u16) -> (u16, u16) {
+    (w & !1, h & !1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn even_sizes() {
+        assert_eq!(even_size(1920, 1080), (1920, 1080));
+        assert_eq!(even_size(1365, 767), (1364, 766));
+    }
 }

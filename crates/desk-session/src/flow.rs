@@ -114,6 +114,13 @@ const UP_AFTER: Duration = Duration::from_secs(30);
 const DOWN_FPS: f64 = 10.0;
 const UP_FPS: f64 = 20.0;
 const IDR_BUDGET_FACTOR: usize = 4;
+/// The byte window's floor. The spec's 512 KiB is ~14 s of a 0.3 Mbit/s path and never binds below
+/// ~7 Mbit/s at 265 ms; 128 KiB still lets one IDR through.
+const BYTE_WINDOW_FLOOR: usize = 128 * 1024;
+/// Bits per pixel per frame above which more bitrate buys nothing visible for desktop content (OpenH264
+/// camera mode at 1080p: ~6.6 Mbit/s at 40 fps). Without it an uncongested path drives the target to the
+/// road's cap and the bitrate rate control spends all of it (measured: video at 13 Mbit/s, 28 fps).
+pub const DEFAULT_MAX_BPP: f64 = 0.08;
 
 pub struct Flow {
     bounds: Bounds,
@@ -130,6 +137,8 @@ pub struct Flow {
     last_adjust: Instant,
     bytes_limited_since_adjust: bool,
     last_sent: Option<(Instant, usize)>,
+    picture: (u16, u16),
+    max_bpp: f64,
     scale_idx: usize,
     starved_since: Option<Instant>,
     headroom_since: Option<Instant>,
@@ -152,6 +161,8 @@ impl Flow {
             last_adjust: now,
             bytes_limited_since_adjust: false,
             last_sent: None,
+            picture: (1920, 1080),
+            max_bpp: DEFAULT_MAX_BPP,
             scale_idx: 0,
             starved_since: None,
             headroom_since: None,
@@ -163,6 +174,29 @@ impl Flow {
         self.fixed_window = window;
         self.fixed_bitrate = fixed_bitrate;
         self
+    }
+
+    /// The quality ceiling in bits per pixel per frame (0 = none: only the road's cap).
+    pub fn with_max_bpp(mut self, bpp: f64) -> Self {
+        self.max_bpp = bpp;
+        self
+    }
+
+    /// The coded picture size (for the bits-per-pixel ceiling).
+    pub fn set_picture(&mut self, w: u16, h: u16) {
+        self.picture = (w, h);
+    }
+
+    /// The target's ceiling: the road's cap, and the bits-per-pixel ceiling at the frame rate the client
+    /// takes (at least 24 fps, so a slow start does not starve the first motion).
+    pub fn ceiling_kbps(&self, now: Instant) -> u32 {
+        if self.max_bpp <= 0.0 {
+            return self.bounds.cap_kbps;
+        }
+        let fps = self.acked_fps(now).clamp(24.0, f64::from(self.bounds.fps_cap.max(24)));
+        let (w, h) = self.picture;
+        let bpp_kbps = (self.max_bpp * f64::from(w) * f64::from(h) * fps / 1000.0) as u32;
+        bpp_kbps.clamp(self.bounds.min_kbps, self.bounds.cap_kbps)
     }
 
     /// A road update from the front. Bounds move at once. A new road is a new path: its RTT history
@@ -244,40 +278,42 @@ impl Flow {
             return usize::MAX;
         }
         let rtt_s = (self.min_rtt().unwrap_or(20.0).max(20.0) + 30.0) / 1000.0;
-        let rate = self.delivery_rate_bps(now).max(f64::from(self.bitrate_kbps) * 1000.0);
-        ((2.0 * rate / 8.0 * rtt_s) as usize).max(512 * 1024)
+        // What the path delivered (with 25 % headroom to probe upwards), not the target: a target above
+        // what a slow or lossy path drains would keep the byte window open, the frame window would hold
+        // the sender instead, and AIMD (which lowers the target only when bytes hold it back) would never
+        // come down (measured: netem DERP, 12 fps at the 6 Mbit/s cap while TCP delivered 0.7). Before
+        // the first acknowledgements the target stands in for the delivery rate.
+        let delivered = self.delivery_rate_bps(now);
+        let rate = if delivered > 0.0 {
+            delivered * 1.25
+        } else {
+            f64::from(self.bitrate_kbps) * 1000.0
+        };
+        ((2.0 * rate / 8.0 * rtt_s) as usize).max(BYTE_WINDOW_FLOOR)
     }
 
     /// May a frame be released now? The caller grabs and encodes only on `Go` (so it always codes the
     /// newest picture), and every encoded frame is sent: nothing is dropped after encoding.
     pub fn gate(&mut self, now: Instant) -> Gate {
-        let window = self.window_frames(now);
-        if self.inflight.len() as u32 >= window {
+        if self.inflight.len() as u32 >= self.window_frames(now) {
             return Gate::Frames;
         }
         if self.inflight_bytes >= self.byte_window(now) {
             self.bytes_limited_since_adjust = true;
             return Gate::Bytes;
         }
-        if let Some(wait) = self.pace_wait(now, window) {
+        if let Some(wait) = self.pace_wait(now) {
             return Gate::Pace(wait);
         }
         Gate::Go
     }
 
-    fn pace_wait(&self, now: Instant, window: u32) -> Option<Duration> {
+    fn pace_wait(&self, now: Instant) -> Option<Duration> {
         let (at, bytes) = self.last_sent?;
+        // Never sooner than the frame interval, nor sooner than the previous frame takes on the wire at
+        // the road's cap: after a window wait the next frame follows at that spacing, not in a burst.
         let fps = f64::from(self.bounds.fps_cap.max(1));
-        let mut gap_s = 1.0 / fps;
-        // The previous frame's time on the wire at the cap rate.
-        gap_s = gap_s.max(bytes as f64 * 8.0 / (f64::from(self.bounds.cap_kbps.max(1)) * 1000.0));
-        // When the window is the limit, spread it over the RTT instead of sending it back to back.
-        if self.fixed_window.is_none()
-            && self.inflight.len() as u32 + 1 >= window / 2
-            && let Some(rtt) = self.min_rtt()
-        {
-            gap_s = gap_s.max((rtt + 40.0) / 1000.0 / f64::from(window.max(1)));
-        }
+        let gap_s = (1.0 / fps).max(bytes as f64 * 8.0 / (f64::from(self.bounds.cap_kbps.max(1)) * 1000.0));
         let due = at + Duration::from_secs_f64(gap_s);
         (due > now).then(|| due - now)
     }
@@ -356,7 +392,8 @@ impl Flow {
         } else if queue_ms < threshold / 2.0 {
             self.bitrate_kbps = (f64::from(self.bitrate_kbps) * 1.05) as u32 + 100;
         }
-        self.bitrate_kbps = self.bitrate_kbps.clamp(self.bounds.min_kbps, self.bounds.cap_kbps);
+        let ceiling = self.ceiling_kbps(now);
+        self.bitrate_kbps = self.bitrate_kbps.clamp(self.bounds.min_kbps, ceiling);
         self.bytes_limited_since_adjust = false;
         (self.bitrate_kbps != old).then_some(self.bitrate_kbps)
     }
@@ -501,7 +538,7 @@ mod tests {
     fn byte_window_minimum() {
         let t0 = Instant::now();
         let f = Flow::new(Road::PublicDerp, Bounds::default_for(Road::PublicDerp), t0);
-        assert_eq!(f.byte_window(t0), 512 * 1024);
+        assert_eq!(f.byte_window(t0), BYTE_WINDOW_FLOOR);
     }
 
     #[test]
@@ -520,10 +557,64 @@ mod tests {
         assert!(f.bitrate_kbps() <= 6_000);
     }
 
+    /// A path with a bottleneck of `link_kbps` and `rtt` ms; frames are sized by the target (bitrate / 30).
+    /// Returns (acked fps over the last 5 s, final target).
+    fn simulate_link(flow: &mut Flow, t0: Instant, rtt: u64, link_kbps: f64, secs: u64) -> (f64, u32) {
+        let mut now = t0;
+        let end = t0 + Duration::from_secs(secs);
+        let mut pending: VecDeque<(Instant, u32)> = VecDeque::new();
+        let mut link_free = t0;
+        let mut id = 0u32;
+        let mut late_acks = 0u64;
+        while now < end {
+            while pending.front().is_some_and(|(t, _)| *t <= now) {
+                let (t, fid) = pending.pop_front().unwrap();
+                flow.on_ack(fid, t);
+                if t + Duration::from_secs(5) >= end {
+                    late_acks += 1;
+                }
+            }
+            if flow.gate(now) == Gate::Go {
+                let bytes = (f64::from(flow.bitrate_kbps()) * 1000.0 / 8.0 / 30.0) as usize;
+                flow.on_sent(id, bytes, now);
+                let start = link_free.max(now);
+                link_free = start + Duration::from_secs_f64(bytes as f64 * 8.0 / (link_kbps * 1000.0));
+                pending.push_back((link_free + ms(rtt), id));
+                id += 1;
+            }
+            flow.adjust(now);
+            now += ms(1);
+        }
+        (late_acks as f64 / 5.0, flow.bitrate_kbps())
+    }
+
+    #[test]
+    fn slow_path_brings_the_target_down() {
+        // netem DERP measured: TCP delivered ~0.7 Mbit/s under the 6 Mbit/s cap at 265 ms.
+        let t0 = Instant::now();
+        let mut f = Flow::new(Road::PublicDerp, Bounds::default_for(Road::PublicDerp), t0);
+        let (fps, kbps) = simulate_link(&mut f, t0, 265, 700.0, 60);
+        assert!(kbps < 1_000, "target {kbps}");
+        assert!(fps >= 15.0, "fps {fps}");
+    }
+
+    #[test]
+    fn bpp_ceiling() {
+        let t0 = Instant::now();
+        let mut f = Flow::new(Road::Direct, Bounds::default_for(Road::Direct), t0);
+        f.set_picture(1920, 1080);
+        // 24 fps floor: 0.08 x 1920 x 1080 x 24 = 3981 kbit/s.
+        assert_eq!(f.ceiling_kbps(t0), 3_981);
+        let (_, kbps) = simulate_link(&mut f, t0, 265, 100_000.0, 20);
+        assert!(kbps <= 10_000, "target {kbps}");
+        let f = Flow::new(Road::Direct, Bounds::default_for(Road::Direct), t0).with_max_bpp(0.0);
+        assert_eq!(f.ceiling_kbps(t0), 30_000);
+    }
+
     #[test]
     fn never_above_cap() {
         let t0 = Instant::now();
-        let mut f = Flow::new(Road::PublicDerp, Bounds::default_for(Road::PublicDerp), t0);
+        let mut f = Flow::new(Road::PublicDerp, Bounds::default_for(Road::PublicDerp), t0).with_max_bpp(0.0);
         simulate(&mut f, t0, 20, 5_000, 20);
         assert_eq!(f.bitrate_kbps(), 6_000);
     }

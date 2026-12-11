@@ -318,7 +318,9 @@ fn pipeline(
     let gfx = ctx.gfx_handle.clone();
     let (road, bounds) = sh.road();
     let mut road_gen = sh.road_gen.load(Relaxed);
-    let mut flow = Flow::new(road, bounds, Instant::now()).with_fixed(cfg.fixed_window, cfg.fixed_bitrate);
+    let mut flow = Flow::new(road, bounds, Instant::now())
+        .with_fixed(cfg.fixed_window, cfg.fixed_bitrate)
+        .with_max_bpp(cfg.max_bpp);
     publish_road(sh, &flow);
     let mut enc: Option<H264> = None;
     let mut surface: Option<(u16, u16, u16)> = None;
@@ -470,6 +472,7 @@ fn pipeline(
                 server.map_surface_to_output(id, 0, 0);
                 surface = Some((id, w, h));
                 flow.reset_inflight();
+                flow.set_picture(w, h);
                 sh.force_idr.store(true, Relaxed);
                 damaged = true;
                 send_egfx(sh, &mut server);

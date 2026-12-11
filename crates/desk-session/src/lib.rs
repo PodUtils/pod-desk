@@ -40,6 +40,8 @@ pub struct Config {
     /// The road of the connection until the front says otherwise (M2: the session socket API's `road`).
     /// Its bounds are the spec's table (§3.1 item 4); the four options below override single values.
     pub road: flow::Road,
+    /// Quality ceiling in bits per pixel per frame (0: none, only the road's cap).
+    pub max_bpp: f64,
     pub max_fps: Option<u32>,
     pub max_kbps: Option<u32>,
     pub min_kbps: Option<u32>,
@@ -71,6 +73,7 @@ impl Config {
             key: "key.pem".into(),
             allow_users: Vec::new(),
             road: flow::Road::Unknown,
+            max_bpp: flow::DEFAULT_MAX_BPP,
             max_fps: None,
             max_kbps: None,
             min_kbps: None,
@@ -97,6 +100,7 @@ impl Config {
                 "--key" => c.key = val()?.into(),
                 "--allow" => c.allow_users = val()?.split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
                 "--road" => c.road = val()?.parse()?,
+                "--max-bpp" => c.max_bpp = val()?.parse()?,
                 "--max-fps" => c.max_fps = Some(val()?.parse()?),
                 "--max-kbps" => c.max_kbps = Some(val()?.parse()?),
                 "--min-kbps" => c.min_kbps = Some(val()?.parse()?),

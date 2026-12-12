@@ -1,5 +1,5 @@
 #!/bin/bash
-# T2/T3/T6/T10, with the actual Terminal page, run like t-term.sh via bed-linux.sh run --lock --profile direct.
+# T2/T3/T4/T6/T10, with the actual Terminal page, run like t-term.sh via bed-linux.sh run --lock --profile direct.
 set -euo pipefail
 RA_DIR=${RA_DIR:-$HOME/ra-bench}   # the bench files on the bed (driver/, t8/, v1b-echo.py)
 BIN=${POD_DESK_BIN:-$HOME/pod-desk-build/target/debug/pod-desk}
@@ -44,7 +44,7 @@ start_front() {
     -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes
     -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK" -p RestrictNamespaces=yes -p RestrictRealtime=yes
     -p RestrictSUIDSGID=yes -p LockPersonality=yes -p SystemCallArchitectures=native -p MemoryDenyWriteExecute=yes)
-  sudo systemd-run --quiet --unit ra-b1f-front -p UMask=0077 -p KillMode=control-group "${hard[@]}" -E POD_DESK_LOG=info "$BIN" front --config $D/front.toml
+  sudo systemd-run --quiet --unit ra-b1f-front -p UMask=0077 -p KillMode=mixed "${hard[@]}" -E POD_DESK_LOG=info "$BIN" front --config $D/front.toml
   for _ in $(seq 50); do sudo test -S $D/sock/front.sock && break; sleep 0.1; done
 }
 start_front

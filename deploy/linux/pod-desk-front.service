@@ -21,7 +21,9 @@ Restart=always
 RestartSec=1
 # The terminal's tmux clients die with the front; the tmux server lives in agent's user manager
 # (pod-desk-tmux.service), so the tabs survive a restart (T3).
-KillMode=control-group
+# SIGTERM only the front. On its exit systemd reaps the remaining clients immediately,
+# avoiding runuser's two-second SIGTERM grace period during a restart.
+KillMode=mixed
 # Root, but little else (review 1 #9). runuser, systemctl --user -M and systemd-run need no new privileges
 # (none is setuid); the tmux socket is under /run/user, so a private /tmp is fine. Keep in step with the
 # properties tests/bed/t-term.sh starts the test front with.

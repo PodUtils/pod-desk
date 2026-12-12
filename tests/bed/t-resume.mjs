@@ -1,9 +1,10 @@
-// T2/T3/T10. Drive the real page and observe only incoming terminal frames.
+// T2/T3/T4/T10. Drive the real page and observe only incoming terminal frames.
 import puppeteer from 'puppeteer-core';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { performance } from 'node:perf_hooks';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 
 const [origin, proxy] = process.argv.slice(2);
 let browser;
@@ -95,6 +96,46 @@ try {
     console.log('T10 unexpired pre-restart ticket refused, close', code, 'PASS');
     assert.ok(times.echo > 0 && Math.max(times.echo, ...times.tabs) <= 1500 && reconnect <= 3000);
     console.log('T2/T3 PASS');
+    // Verify one complete bracketed paste on the far side of tmux, including both
+    // delimiters. Use a CR line break (xterm's native terminal convention).
+    const prefix = '\u00e9\u4e2d\ud83d\ude00' + 'x'.repeat(5000) + '\r';
+    const payload = prefix + 'y'.repeat(10240 - Buffer.byteLength(prefix));
+    const expected = '\x1b[200~' + payload + '\x1b[201~';
+    const hash = createHash('sha256').update(expected).digest('hex');
+    const reader = [
+        'import os,tty,termios,hashlib,select',
+        'old=termios.tcgetattr(0)',
+        'try:',
+        ' tty.setraw(0)',
+        ' os.write(1,b"\\x1b[?2004hT4ready")',
+        ' data=b""',
+        ' while len(data)<10252 and select.select([0],[],[],3)[0]:',
+        '  data+=os.read(0,16000)',
+        ' print("T4size"+str(len(data))+" T4result"+hashlib.sha256(data).hexdigest(),flush=True)',
+        'finally:',
+        ' termios.tcsetattr(0,termios.TCSANOW,old)',
+    ].join('\n');
+    const encoded = Buffer.from(reader).toString('base64');
+    await page.keyboard.down('Control');
+    await page.keyboard.press('u');
+    await page.keyboard.up('Control');
+    await page.keyboard.sendCharacter("python3 -c 'import base64;exec(base64.b64decode(\"" + encoded + "\"))'");
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => Object.values(terms).some(t => t.text.includes('T4ready')));
+    await browser.defaultBrowserContext().overridePermissions(origin, ['clipboard-read', 'clipboard-write', 'clipboard-sanitized-write']);
+    assert.ok(await page.evaluate(async value => {
+        await navigator.clipboard.writeText(value);
+        return await navigator.clipboard.readText() === value;
+    }, payload));
+    await page.keyboard.down('Control');
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('v');
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('Control');
+    await page.waitForFunction(() => Object.values(terms).some(t => t.text.includes('T4result')), { timeout: 8000 });
+    console.log('T4 bytes incl brackets', await page.evaluate(() => Object.values(terms).map(t => /T4size(\d+)/.exec(t.text)?.[1])));
+    assert.ok(await page.evaluate(digest => Object.values(terms).some(t => t.text.includes('T4result' + digest)), hash));
+    console.log('T4 Chrome clipboard to tmux, 10240 UTF-8 bytes, one bracketed two-line paste, SHA-256 matched PASS');
 } finally {
     await browser?.close();
 }

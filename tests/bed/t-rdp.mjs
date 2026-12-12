@@ -52,10 +52,21 @@ async function connected(page, count) {
     }
     assert.ok(await page.evaluate(() => h264stats.decoderErrors === 0 && !window.policyErrors.length));
 }
-async function open(extra) {
+const requests = new Map();
+async function open() {
     const page = await browser.newPage();
+    requests.set(page, 0);
+    page.on('request', r => {
+        if (r.url() === origin + '/api/ticket') requests.set(page, requests.get(page) + 1);
+    });
     await page.evaluateOnNewDocument(() => {
         window.policyErrors = [];
+        window.WebSocket = class extends WebSocket {
+            constructor(...args) {
+                super(...args);
+                if (new URL(this.url).pathname === '/rdp') window.transport = this;
+            }
+        };
         window.clipReads = 0;
         document.addEventListener('securitypolicyviolation', e => window.policyErrors.push(e.effectiveDirective));
         for (const name of ['read', 'readText']) {
@@ -63,7 +74,7 @@ async function open(extra) {
             navigator.clipboard[name] = (...args) => { window.clipReads++; return orig(...args); };
         }
     });
-    const response = await page.goto(origin + '/?size=1920x1080' + extra, { waitUntil: 'load' });
+    const response = await page.goto(origin + '/', { waitUntil: 'load' });
     const headers = response.headers();
     assert.match(headers['content-security-policy'], /connect-src 'self';/);
     assert.match(headers['content-security-policy'], /script-src 'self' 'wasm-unsafe-eval';/);
@@ -73,12 +84,37 @@ async function open(extra) {
 }
 try {
     await browser.defaultBrowserContext().overridePermissions(origin, ['clipboard-read', 'clipboard-write', 'clipboard-sanitized-write']);
-    const first = await open(privateDesk ? '&noauto=1' : '');
+    const first = await open();
     await checkClipboard(first, 1);
     if (privateDesk) {
-        await open('&noauto=1');
-        await first.waitForFunction(() => ['ended', 'error'].includes(h264stats.state), { timeout: 10000 });
-        console.log('preemption PASS');
+        const second = await open();
+        const displaced = page => page.waitForFunction(() => h264stats.state === 'superseded', { timeout: 12000, polling: 200 });
+        await displaced(first);
+        await delay(16000); // over three complete reconnect and handshake cycles
+        assert.equal(requests.get(first), 1);
+        assert.equal(requests.get(second), 1);
+        await connected(second, 1);
+        await checkClipboard(second, 1);
+        console.log('two default viewers: second retains control, no further tickets after 16 s PASS');
+        await first.bringToFront();
+        await first.click('#btnReconnect');
+        await connected(first, 2);
+        await displaced(second);
+        assert.equal(requests.get(first), 2);
+        console.log('explicit takeover PASS');
+        execFileSync('sudo', ['-n', 'systemctl', 'restart', 'ra-b1f-front'], { timeout: 10000 });
+        await connected(first, 3);
+        await checkClipboard(first, 3);
+        await displaced(second);
+        assert.equal(requests.get(second), 1);
+        assert.equal(requests.get(first), 3);
+        console.log('automatic recovery after front restart, displaced viewer idle PASS');
+        await first.evaluate(() => window.transport.close());
+        await connected(first, 4);
+        await displaced(second);
+        assert.equal(requests.get(first), 4);
+        assert.equal(requests.get(second), 1);
+        console.log('automatic recovery after transport loss, displaced viewer idle PASS');
     } else {
         await first.click('#btnReconnect');
         await connected(first, 2);

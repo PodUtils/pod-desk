@@ -1,8 +1,8 @@
 #!/bin/bash
 # /rdp end to end on the Linux bed (M2): browser -> serve -> the front (hardened, as its unit) -> fd hand-off over
 # /run/pod-desk-agent/session.sock -> `pod-desk session --user agent` on its own headless desktop -> H.264 frames
-# in Chrome (B1c's client bundle), through the untagged test node. Also T2-style: a second page load attaches again
-# (preempt). Run inside `bed-linux.sh run --lock --profile direct` (env RA_NETNS, RA_SOCKS, RA_NODE):
+# in Chrome through the untagged test node. Checks two open viewers, explicit takeover, restart recovery,
+# transport loss, clipboard and CSP. Run inside `bed-linux.sh run --lock --profile direct` (env RA_NETNS, RA_SOCKS, RA_NODE):
 #   deploy/build/bed-linux.sh run --lock --profile direct -- bash -s < tests/bed/t-rdp.sh
 # env: POD_DESK_BIN (a build of main), POD_DESK_SRC (its source: web/page, deploy/linux), PD_BUNDLE (the client
 # bundle directory: iron-remote-desktop.js, iron-remote-desktop-rdp.js), RA_DIR (driver/ with puppeteer-core).
@@ -57,7 +57,7 @@ hard=(-p NoNewPrivileges=yes -p ProtectSystem=strict -p "ReadWritePaths=$D" -p P
   -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes
   -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK" -p RestrictNamespaces=yes -p RestrictRealtime=yes
   -p RestrictSUIDSGID=yes -p LockPersonality=yes -p SystemCallArchitectures=native -p MemoryDenyWriteExecute=yes)
-sudo systemd-run --quiet --unit ra-b1f-front -p UMask=0077 "${hard[@]}" -E POD_DESK_LOG=info "$BIN" front --config $D/front.toml
+sudo systemd-run --quiet --unit ra-b1f-front -p UMask=0077 -p KillMode=mixed "${hard[@]}" -E POD_DESK_LOG=info "$BIN" front --config $D/front.toml
 for _ in $(seq 50); do sudo test -S $D/sock/front.sock && break; sleep 0.1; done
 sudo tailscale serve --bg --https=$PORT --accept-app-caps ajam.dev/cap/console unix:$D/sock/front.sock >/dev/null
 say "front, session (agent, $DISP) and desktop up"

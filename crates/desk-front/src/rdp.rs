@@ -201,10 +201,10 @@ async fn hand_off<W: WhoisSource>(
         anyhow::bail!("not an RDCleanPath request");
     };
     let key = c.registry_key();
-    if !app.tickets.take(&proxy_auth, &key, Kind::Desk, None) {
+    let Some(viewer) = app.tickets.consume(&proxy_auth, &key, Kind::Desk, None) else {
         refuse(&mut s, 403).await;
         anyhow::bail!("ticket refused for {}", c.login);
-    }
+    };
 
     // 3. the session
     let road = crate::server::road_of(&app, c.ip).await.to_string();
@@ -214,6 +214,12 @@ async fn hand_off<W: WhoisSource>(
         rand::fill(&mut r);
         r.iter().map(|b| format!("{b:02x}")).collect()
     };
+    let mut generation = app.desktop.lock().await;
+    if !viewer.permits(&generation) {
+        drop(generation);
+        refuse(&mut s, 409).await;
+        anyhow::bail!("desktop superseded");
+    }
     let std_stream = s.into_std()?;
     std_stream.set_nonblocking(false)?;
     let ws_fd: OwnedFd = std_stream.into();
@@ -223,8 +229,11 @@ async fn hand_off<W: WhoisSource>(
         "bounds": bounds(&app.cfg, &road), "client_caps": [],
         "rdcleanpath_req": B64.encode(&buf), "ws_leftover": B64.encode(&pre),
     });
+    let user = app.cfg.session_user.clone();
     let ctl = tokio::task::spawn_blocking(move || -> anyhow::Result<OwnedFd> {
+        let uid = desk_term::tmux::Tmux::new(&user)?.uid;
         let ctl = seqpacket_connect(&path)?;
+        check_peer(&ctl, uid)?;
         send_msg(&ctl, br#"{"op":"hello","v":1}"#, None)?;
         let hello = recv_msg(&ctl, true)?;
         tracing::debug!(hello = %String::from_utf8_lossy(&hello), "session hello");
@@ -235,6 +244,14 @@ async fn hand_off<W: WhoisSource>(
         Ok(ctl)
     })
     .await??;
+    // Keep displacement across front restarts, even for an offline viewer. Never store
+    // the ticket or an identity here. A dropped control connection revokes its attach.
+    let path = app.cfg.state_dir.join("desktop-generation");
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, &viewer.generation)?;
+    std::fs::rename(tmp, path)?;
+    *generation = viewer.generation;
+    drop(generation);
     tracing::info!(login = %c.login, node = %c.node, %conn, %road, "desktop handed to the session");
 
     // 4. watch: road every 2 s, right every 60 s, `ended` from the session
@@ -278,6 +295,27 @@ async fn hand_off<W: WhoisSource>(
             }
         }
     }
+}
+
+fn check_peer(sock: &OwnedFd, expected: u32) -> anyhow::Result<()> {
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let size = std::mem::size_of_val(&cred) as libc::socklen_t;
+    let mut len = size;
+    // SAFETY: sock is live, cred and len are writable and sized for SO_PEERCRED.
+    if unsafe {
+        libc::getsockopt(
+            sock.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &raw mut len,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    anyhow::ensure!(len == size && cred.uid == expected, "unexpected session socket peer");
+    Ok(())
 }
 
 fn seqpacket_connect(path: &str) -> std::io::Result<OwnedFd> {
@@ -368,6 +406,16 @@ fn recv_msg(sock: &OwnedFd, wait: bool) -> std::io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verifies_session_peer_before_handing_over_an_fd() {
+        let (left, _right) = std::os::unix::net::UnixStream::pair().unwrap();
+        let fd = OwnedFd::from(left);
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        check_peer(&fd, uid).unwrap();
+        assert!(check_peer(&fd, uid ^ 1).is_err());
+    }
 
     #[tokio::test]
     async fn frames_are_read_exactly() {

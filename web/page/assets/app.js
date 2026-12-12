@@ -100,14 +100,25 @@ async function loadEngine() {
     if (typeof rdp.init === 'function') await rdp.init('WARN');
 }
 
+// The front changes this generation only when it hands a desktop to the session. A
+// disconnected viewer may retry its own desktop, never automatically take a newer one.
+let eligible = null;
+const superseded = Symbol('superseded');
 async function connectOnce() {
-    // JSON-only POST, same origin (the front refuses anything else, spec §3.5); the login comes from /api/whoami.
+    const identity = await fetch('./api/whoami');
+    if (!identity.ok) throw new Error('Cannot verify desktop access');
+    const me = await identity.json();
+    const current = me.desktop_generation;
+    if (eligible && !eligible.includes(current)) return superseded;
     const r = await fetch('./api/ticket', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'desk' }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'desk', resume: eligible ? current : undefined }),
     });
+    if (r.status === 409) return superseded;
     if (!r.ok) throw new Error(`ticket: HTTP ${r.status} ${await r.text()}`);
-    const { ticket, user, password } = await r.json();
-    const me = await fetch('./api/whoami').then((x) => (x.ok ? x.json() : {})).catch(() => ({}));
+    const { ticket, user, password, desktop_generation: next } = await r.json();
+    // If transport fails during the handshake, its hand-off may or may not have happened.
+    if (next) eligible = [current, next];
     $('who').textContent = me.login || '';
     stats.connectStart = performance.now(); stats.firstFrameMs = null;
 
@@ -149,6 +160,7 @@ async function connectOnce() {
         b.withExtension(rdp.audioPlayback(new rdp.AudioPlayer(audioCtx).callback));
     } else if (rdp.audioPlayback) b.withExtension(rdp.audioPlayback(onAudio));
     const session = await ui.connect(b.build());
+    if (next) eligible = [next];
     stats.state = 'connected'; stats.connects++; stats.connectedAt = Date.now();
     setStatus('');
     ui.setVisibility(true);
@@ -163,11 +175,21 @@ async function loop() {
         setStatus('Could not load the desktop client. Reload or open Terminal.');
         return;
     }
+    await reconnect();
+}
+
+async function reconnect() {
     for (;;) {
         stats.state = 'connecting';
         setStatus('Connecting…');
         try {
             const why = await connectOnce();
+            if (why === superseded) {
+                $('btnReconnect').textContent = 'Take control';
+                setStatus('Another viewer took control. Click Take control to reconnect.');
+                stats.state = 'superseded';
+                return;
+            }
             stats.state = 'ended';
             setStatus(`Session ended (${why}). Reconnecting…`);
         } catch (err) {
@@ -175,6 +197,7 @@ async function loop() {
             setStatus(`Error: ${stats.error}\nRetrying…`);
         }
         ui = null;
+        $('screen').replaceChildren();
         if (params.get('noauto') === '1') return;
         await new Promise((r) => setTimeout(r, 1500));
     }
@@ -182,7 +205,12 @@ async function loop() {
 
 $('btnPaste').onclick = () => ui?.sendClipboardData?.().catch((e) => setStatus(`Paste: ${describe(e)}`));
 $('btnFull').onclick = () => document.documentElement.requestFullscreen?.();
-$('btnReconnect').onclick = () => ui?.shutdown();
+$('btnReconnect').onclick = () => {
+    if (stats.state !== 'superseded') return ui?.shutdown();
+    eligible = null;
+    $('btnReconnect').textContent = 'Reconnect';
+    reconnect();
+};
 let resizeTimer = null;
 window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);

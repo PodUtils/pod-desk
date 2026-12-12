@@ -284,3 +284,37 @@ async fn desktop_upgrade_preserves_the_socket_and_buffered_ping() {
     server.abort();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn only_the_latest_desktop_can_resume() {
+    let a = app();
+    let headers = with(&[("origin", ORIGIN), ("content-type", "application/json")]);
+    let issue = |body| req("POST", "/api/ticket", &headers, body);
+    let body = r#"{"kind":"desk","resume":""}"#;
+    let (status, _, json) = send(&a, issue(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    let response: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(response["desktop_generation"].as_str().unwrap().len(), 32);
+    // Issuance alone cannot preempt. Simulate a later viewer attaching before the first
+    // one's upgrade. Its once-valid retry must fail at the second check.
+    assert!(a.desktop.lock().await.is_empty());
+    let next = "abcd".repeat(8);
+    *a.desktop.lock().await = next.clone();
+    let claim = a
+        .tickets
+        .consume(
+            response["ticket"].as_str().unwrap(),
+            "tailnet:op@example.com",
+            crate::tickets::Kind::Desk,
+            None,
+        )
+        .unwrap();
+    assert!(!claim.permits(&next));
+    assert_eq!(send(&a, issue(body)).await.0, StatusCode::CONFLICT);
+    assert_eq!(a.counters.tickets_issued.load(Relaxed), 1);
+    let fresh = serde_json::json!({"kind":"desk","resume":next});
+    let fresh = fresh.to_string();
+    assert_eq!(send(&a, issue(&fresh)).await.0, StatusCode::OK);
+    assert_eq!(send(&a, issue(r#"{"kind":"desk"}"#)).await.0, StatusCode::OK);
+}

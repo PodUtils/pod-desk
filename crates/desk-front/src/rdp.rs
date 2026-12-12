@@ -70,8 +70,9 @@ pub async fn handler<W: WhoisSource + 'static>(
         let login = c.login.clone();
         let r = async {
             let up = on.await?;
-            let parts = up
-                .downcast::<TokioIo<UnixStream>>()
+            // axum::serve uses hyper-util's auto builder, which wraps the stream to
+            // replay protocol detection bytes. Recover both the socket and its unread prefix.
+            let parts = hyper_util::server::conn::auto::upgrade::downcast::<TokioIo<UnixStream>>(up)
                 .map_err(|_| anyhow::anyhow!("the upgraded connection is not the serve socket"))?;
             hand_off(app, c, parts.io.into_inner(), parts.read_buf.to_vec()).await
         }

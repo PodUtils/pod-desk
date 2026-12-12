@@ -5,8 +5,8 @@
 # (preempt). Run inside `bed-linux.sh run --lock --profile direct` (env RA_NETNS, RA_SOCKS, RA_NODE):
 #   deploy/build/bed-linux.sh run --lock --profile direct -- bash -s < tests/bed/t-rdp.sh
 # env: POD_DESK_BIN (a build of main), POD_DESK_SRC (its source: web/page, deploy/linux), PD_BUNDLE (the client
-# bundle directory: iron-remote-desktop.js, iron-remote-desktop-rdp.js), RA_DIR (driver/ with v2-drive.mjs).
-set -uo pipefail
+# bundle directory: iron-remote-desktop.js, iron-remote-desktop-rdp.js), RA_DIR (driver/ with puppeteer-core).
+set -euo pipefail
 RA_DIR=${RA_DIR:-$HOME/ra-bench}
 BIN=${POD_DESK_BIN:-$HOME/pod-desk-build/target/debug/pod-desk}
 SRC=${POD_DESK_SRC:-$HOME/pod-desk-build/dev}
@@ -19,14 +19,18 @@ FQDN=$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")')
 AUID=$(id -u agent)
 say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
 cleanup() {
+  set +e
   sudo tailscale serve --https=$PORT off >/dev/null 2>&1
   for u in ra-b1f-front ra-b1f-session ra-b1f-desk; do sudo systemctl stop $u >/dev/null 2>&1; sudo systemctl reset-failed $u >/dev/null 2>&1; done
-  sudo rm -rf $D
+  sudo rm -rf $D $D-out
   sudo systemctl stop ra-rollback-b1f-rdp.timer >/dev/null 2>&1; sudo systemctl reset-failed ra-rollback-b1f-rdp.service >/dev/null 2>&1
 }
+[[ ${RA_LOCK_HELD:-0} = 1 ]] || exit 2
+sudo tailscale serve status --json | jq -e --arg p "$PORT" '(.TCP[$p] == null)' >/dev/null
+sudo test ! -e "$D" && sudo test ! -e "$D-out" && sudo test ! -e /run/pod-desk-agent || exit 2
 trap cleanup EXIT
-sudo systemd-run --quiet --on-active=20min --unit ra-rollback-b1f-rdp sh -c \
-  "tailscale serve --https=$PORT off; systemctl stop ra-b1f-front ra-b1f-session ra-b1f-desk; rm -rf $D"
+sudo systemd-run --quiet --on-active=10min --unit ra-rollback-b1f-rdp sh -c \
+  "tailscale serve --https=$PORT off; systemctl stop ra-b1f-front ra-b1f-session ra-b1f-desk; rm -rf $D $D-out"
 sudo install -d -m 0700 $D $D/sock $D/state
 sudo install -d -m 0755 $D/web
 sudo cp -r "$SRC/web/page/." $D/web/
@@ -56,17 +60,16 @@ hard=(-p NoNewPrivileges=yes -p ProtectSystem=strict -p "ReadWritePaths=$D" -p P
 sudo systemd-run --quiet --unit ra-b1f-front -p UMask=0077 "${hard[@]}" -E POD_DESK_LOG=info "$BIN" front --config $D/front.toml
 for _ in $(seq 50); do sudo test -S $D/sock/front.sock && break; sleep 0.1; done
 sudo tailscale serve --bg --https=$PORT --accept-app-caps ajam.dev/cap/console unix:$D/sock/front.sock >/dev/null
-say "front, session (agent, $DISP) and desktop up; https://$FQDN:$PORT; node $RA_NODE"
-
-drive() { sudo ip netns exec "$RA_NETNS" sudo -u "$USER" env HOME="$HOME" "$NODE" "$RA_DIR/driver/v2-drive.mjs" \
-  --url "https://$FQDN:$PORT/?engine=upstream&size=1920x1080" --proxy "$RA_SOCKS" --seconds 10 --settle 3 --tag "$1" --out "$D-out" 2>&1 | grep -a -E 'state|SUMMARY|Error' | tail -3; }
-sudo install -d -o "$USER" "$D-out"
-r1=$(drive rdp1); say "first page load: $r1"
-r2=$(drive rdp2); say "second page load (a new attach preempts): $r2"
-say "front log:"; sudo journalctl -u ra-b1f-front --no-pager -o cat | grep -E 'ticket issued|desktop|refused|ended' | sed 's/login=[^ ]*/login=<operator>/; s/^/    /' | tail -8
-say "session log:"; sudo journalctl -u ra-b1f-session --no-pager -o cat | grep -aiE 'attach|ended|refused|error|connection' | sed 's/[a-z0-9._%+-]*@[a-z0-9.-]*/<login>/g; s/^/    /' | tail -8
-ok=FAIL
-grep -q '"state":"connected"' <<<"$r1" && grep -q '"state":"connected"' <<<"$r2" && ok=PASS
-fps=$(grep -o '"decodedFps":[0-9.]*' <<<"$r1" | head -1)
-say "RESULT /rdp end to end: $ok (first load $fps; both loads reached 'connected')"
-sudo rm -rf "$D-out"
+say "front, session (agent, $DISP) and desktop up"
+drive() {
+  sudo ip netns exec "$RA_NETNS" sudo -u "$USER" env HOME="$HOME" \
+    "$NODE" "$D-out/t-rdp.mjs" "https://$FQDN:$PORT" "$RA_SOCKS" "$DISP" "$1"
+}
+sudo install -d -m 0700 -o "$USER" "$D-out"
+cp "$SRC/tests/bed/t-rdp.mjs" "$D-out/"
+ln -s "$RA_DIR/driver/node_modules" "$D-out/"
+drive private
+sudo sed -i 's/audience = "private"/audience = "shared"/' "$D/front.toml"
+sudo systemctl restart ra-b1f-front
+drive shared
+say "RESULT /rdp, preemption, CSP and clipboard policies: PASS"

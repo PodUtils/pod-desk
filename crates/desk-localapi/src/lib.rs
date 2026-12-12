@@ -94,7 +94,7 @@ pub struct PeerStatus {
     pub dns_name: String,
     #[serde(default)]
     pub host_name: String,
-    #[serde(default)]
+    #[serde(default, rename = "TailscaleIPs")]
     pub tailscale_ips: Vec<IpAddr>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
@@ -271,6 +271,17 @@ mod tests {
         let t: WhoIs = serde_json::from_str(WHOIS_TAGGED).unwrap();
         assert!(t.is_tagged());
         assert!(t.cap("ajam.dev/cap/console").is_none());
+    }
+
+    #[test]
+    fn status_finds_the_direct_peer_by_ip() {
+        let status: Status = serde_json::from_str(
+            r#"{"Peer":{"example":{"TailscaleIPs":["192.0.2.1","2001:db8::1"],"CurAddr":"192.0.2.2:41641"}}}"#,
+        )
+        .unwrap();
+        for ip in ["192.0.2.1", "2001:db8::1"] {
+            assert_eq!(status.peer_by_ip(ip.parse().unwrap()).unwrap().road(&[]), Road::Direct);
+        }
     }
 
     #[test]

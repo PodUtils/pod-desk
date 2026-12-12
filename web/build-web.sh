@@ -28,6 +28,7 @@ WORK=${BUILD_WEB_WORK:-$HOME/.cache/pod-desk-web}
 URL=${IRONRDP_URL:-https://github.com/Devolutions/IronRDP.git}
 WASM_PACK_VERSION=0.15.0
 export CARGO_BUILD_JOBS=${BUILD_WEB_JOBS:-4}   # not the shell's CARGO_BUILD_JOBS: the beds are shared
+export BINARYEN_CORES=$CARGO_BUILD_JOBS
 NICE=${NICE:-10}
 
 setup=0 src='' out='' patches=1 test=0
@@ -111,6 +112,11 @@ js=$src/crates/ironrdp-web/pkg/ironrdp_web.js
 grep -q "^import wasmUrl from './ironrdp_web_bg.wasm?url';" "$js" \
     || sed -i "1i import wasmUrl from './ironrdp_web_bg.wasm?url';\n" "$js"
 sed -i "s|new URL('ironrdp_web_bg.wasm', import.meta.url)|wasmUrl|" "$js"
+
+# Vite embeds the WASM as a data URL. Give wasm-bindgen its bytes directly so the page needs
+# only connect-src 'self'. Fail the build if the generated loader changes.
+grep -Fq 'module_or_path = wasmUrl;' "$js" || die "unrecognised wasm-bindgen loader"
+sed -i "s|module_or_path = wasmUrl;|module_or_path = wasmUrl.startsWith('data:') ? Uint8Array.from(atob(wasmUrl.split(',')[1]), c => c.charCodeAt(0)) : wasmUrl;|" "$js"
 
 say "npm ci + vite"
 (cd "$src/web-client/iron-remote-desktop" && npm ci --no-audit --no-fund --loglevel=error && nice -n "$NICE" npm run build)

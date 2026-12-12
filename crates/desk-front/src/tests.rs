@@ -250,3 +250,37 @@ async fn cookies_are_ignored_and_never_set() {
     let (s, _, _) = send(&a, req("GET", "/api/whoami", &[("cookie", "login=op@example.com")], "")).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
+
+// Exercise the same axum listener as the front. Router-only requests cannot test the
+// hyper-util upgrade wrapper or preservation of bytes pipelined with the HTTP headers.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn desktop_upgrade_preserves_the_socket_and_buffered_ping() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let app = app();
+    let dir = app.cfg.state_dir.clone();
+    let path = dir.join("front.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
+    let mut stream = tokio::net::UnixStream::connect(path).await.unwrap();
+    let request = format!(
+        "GET /rdp HTTP/1.1\r\nHost: m1.example.ts.net\r\nOrigin: {ORIGIN}\r\n\
+         Tailscale-User-Login: op@example.com\r\nX-Forwarded-For: 100.64.0.1\r\n\
+         Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    );
+    let ping = [0x89, 0x81, 1, 2, 3, 4, b'x' ^ 1];
+    stream.write_all(&[request.as_bytes(), &ping].concat()).await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !response.ends_with(&[0x8a, 1, b'x']) {
+            response.push(stream.read_u8().await.unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 101 "));
+    server.abort();
+    std::fs::remove_dir_all(dir).unwrap();
+}

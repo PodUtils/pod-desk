@@ -4,7 +4,7 @@
 <body>
 <form id="f" method="POST" target="sink" enctype="text/plain"><input name='{"kind":"term","x":"' value='"}'></form>
 <iframe name="sink" id="sink"></iframe>
-<iframe id="framed"></iframe>
+<iframe id="framed" name="framed"></iframe>
 <script>
 // T8 (spec §4.6): a page on another origin of the same site tries every way into the console.
 const front = new URLSearchParams(location.search).get('front');

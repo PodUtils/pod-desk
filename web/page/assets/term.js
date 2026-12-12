@@ -4,6 +4,7 @@
 //   {ticket, tab, cols, rows}; binary = bytes, text = control (resize, ping/pong, tab).
 // - A ping every 25 s; after a close the page did not ask for, it reconnects by itself (fresh ticket, backoff).
 // - Credentials never in a URL. No `message` listener. OSC 52 is not enabled (no clipboard addon).
+import { initial, prepare } from './term-boot.js';
 import { Terminal } from './xterm/xterm.mjs';
 import { FitAddon } from './xterm/addon-fit.mjs';
 import { Unicode11Addon } from './xterm/addon-unicode11.mjs';
@@ -15,15 +16,6 @@ let current = null;
 let bar, panes, info;
 
 const enc = new TextEncoder();
-
-async function ticket(tab) {
-    const r = await fetch('./api/ticket', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(tab ? { kind: 'term', tab } : { kind: 'term' }),
-    });
-    if (!r.ok) throw new Error(`ticket: HTTP ${r.status} ${await r.text()}`);
-    return (await r.json()).ticket;
-}
 
 function saveLocal() {
     try { localStorage.setItem(LS, JSON.stringify([...tabs.keys()].filter((k) => !k.startsWith('new-')))); } catch { /* none */ }
@@ -39,7 +31,7 @@ function select(id) {
     if (t) { t.fit.fit(); t.term.focus(); }
 }
 
-function addTab(id) {
+function addTab(id, pending) {
     const key = id || `new-${Math.random().toString(16).slice(2, 10)}`;
     const el = document.createElement('span');
     el.className = 'tab';
@@ -62,25 +54,27 @@ function addTab(id) {
     tabs.set(key, t);
     el.addEventListener('click', (e) => { if (e.target !== x) select(t.key); });
     x.addEventListener('click', () => closeTab(t));
-    term.onData((d) => { if (t.ws?.readyState === 1) t.ws.send(enc.encode(d)); });
-    term.onResize(({ cols, rows }) => { if (t.ws?.readyState === 1) t.ws.send(JSON.stringify({ type: 'resize', cols, rows })); });
-    connect(t);
+    term.onData((d) => { if (t.attached && t.ws?.readyState === 1) t.ws.send(enc.encode(d)); });
+    term.onResize(({ cols, rows }) => { if (t.attached && t.ws?.readyState === 1) t.ws.send(JSON.stringify({ type: 'resize', cols, rows })); });
+    connect(t, pending);
     return t;
 }
 
-async function connect(t) {
+function connect(t, pending) {
+    if (t.closing) return;
     t.el.classList.add('down');
-    let tk;
-    try { tk = await ticket(t.id); } catch (e) { t.term.writeln(`\r\n[${e.message}]`); return retryLater(t); }
-    t.fit.fit();
-    const ws = new WebSocket(new URL('./term', location.href).href.replace(/^http/, 'ws'));
-    ws.binaryType = 'arraybuffer';
+    const { ws, token } = pending || prepare(t.id);
     t.ws = ws;
     let ping = null;
-    ws.onopen = () => {
+    const handshake = async () => {
+        const tk = await token;
+        if (!tk || t.closing || ws.readyState !== WebSocket.OPEN) return;
+        t.fit.fit();
         ws.send(JSON.stringify({ ticket: tk, tab: t.id || undefined, cols: t.term.cols, rows: t.term.rows }));
+        t.attached = true;
         ping = setInterval(() => ws.readyState === 1 && ws.send('{"type":"ping"}'), 25000);
     };
+    ws.onopen = handshake;
     ws.onmessage = (m) => {
         if (typeof m.data !== 'string') { t.term.write(new Uint8Array(m.data)); return; }
         let j; try { j = JSON.parse(m.data); } catch { return; }
@@ -88,14 +82,15 @@ async function connect(t) {
             t.retry = 0;
             t.el.classList.remove('down');
             if (!t.id) { // a new tab got its id: re-key it
+                if (current === t.key) current = j.id;
                 tabs.delete(t.key); t.id = j.id; t.key = j.id; tabs.set(j.id, t);
                 t.el.firstChild.textContent = j.id.slice(0, 6);
-                if (current?.startsWith('new-')) current = j.id;
                 saveLocal();
             }
         }
     };
     ws.onclose = (e) => {
+        t.attached = false;
         clearInterval(ping);
         t.el.classList.add('down');
         if (t.closing) return;
@@ -103,6 +98,9 @@ async function connect(t) {
         if (e.code === 4404) { t.term.writeln('\r\n[this tab no longer exists]'); return; }
         retryLater(t);
     };
+    // A speculative socket may already have opened or failed while xterm was loading.
+    if (ws.readyState === WebSocket.OPEN) handshake();
+    else if (ws.readyState === WebSocket.CLOSED) retryLater(t);
 }
 
 function retryLater(t) {
@@ -132,17 +130,16 @@ async function start() {
     bar = root.querySelector('#tabs');
     panes = root.querySelector('#panes');
     info = root.querySelector('.info');
-    bar.querySelector('.new').addEventListener('click', () => select(addTab(null).key));
     bar.querySelector('.link').addEventListener('click', () => { location.hash = ''; location.reload(); });
-    const me = await fetch('./api/whoami').then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    if (me) info.textContent = `${me.login} · ${me.machine} · ${me.road}`;
-    if (me && !me.caps?.terminal) { info.textContent += ' · no terminal right'; return; }
-    // Server registry first (a browser with no storage still gets its tabs back), then localStorage leftovers.
-    const server = await fetch('./api/tabs').then((r) => (r.ok ? r.json() : [])).catch(() => []);
-    const ids = server.filter((x) => x.kind === 'term').map((x) => x.id);
-    if (ids.length === 0) select(addTab(null).key);
-    for (const id of ids) addTab(id);
-    if (ids.length) select(ids[0]);
+    const state = await initial;
+    if (!state) { info.textContent = 'Could not restore terminals. Reload to retry.'; return; }
+    const { me, ids, pending } = state;
+    info.textContent = `${me.login} · ${me.machine} · ${me.road}`;
+    if (!me.caps?.terminal) { info.textContent += ' · no terminal right'; return; }
+    bar.querySelector('.new').addEventListener('click', () => select(addTab(null).key));
+    const opened = ids.map((id, i) => addTab(id, pending[i]));
+    pending.length = 0;
+    select(opened[0].key);
     saveLocal();
     window.addEventListener('resize', () => tabs.get(current)?.fit.fit());
 }

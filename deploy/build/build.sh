@@ -34,15 +34,14 @@ git -C "$SRC" -c advice.detachedHead=false checkout -q "$COMMIT"
 crate_ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$SRC/Cargo.toml" | head -1)
 [[ $crate_ver == "$VER" ]] || { echo "Cargo.toml version $crate_ver != $VER" >&2; exit 2; }
 
+LOCK=(flock -s /var/lock/ra-bench.lock)
+command -v ra-lock >/dev/null && LOCK=(ra-lock s)
 IMG=pod-desk-build:ubuntu2204
 toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$SRC/rust-toolchain.toml")
-nice -n 10 docker build -t "$IMG" --build-arg RUST_TOOLCHAIN="$toolchain" \
+"${LOCK[@]}" nice -n 10 docker build -t "$IMG" --build-arg RUST_TOOLCHAIN="$toolchain" \
   --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" \
   -f "$SRC/deploy/build/Dockerfile.ubuntu2204" "$SRC/deploy/build" >&2
 
-echo "build: waiting for the bench lock (shared; ra-lock s behind any waiting measurement)" >&2
-LOCK=(flock -s /var/lock/ra-bench.lock)
-command -v ra-lock >/dev/null && LOCK=(ra-lock s)
 "${LOCK[@]}" nice -n 10 docker run --rm --cpus 4 \
   -e CARGO_BUILD_JOBS=4 -e POD_DESK_GIT_COMMIT="$COMMIT" -e CARGO_TARGET_DIR=/target \
   -v "$SRC":/src:ro -v "$TARGET":/target -v "$CACHE/registry":/home/build/.cargo/registry \
@@ -66,12 +65,23 @@ echo "glibc symbols up to $max_glibc"
 
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
+# A source checkout has no generated JS. Build both ES modules from this commit's pin
+# and patch queue. A missing or corrupt browser client must stop the release.
+CLIENT=$STAGE/client
+"${LOCK[@]}" timeout -k 10 1500 nice -n 10 env BUILD_WEB_WORK="$WORK/web-release" BUILD_WEB_JOBS=4 \
+  bash "$SRC/web/build-web.sh" --out "$CLIENT"
+(cd "$CLIENT" && sha256sum --check SHA256SUMS)
+install_client() {
+  mkdir -p "$1/assets/upstream"
+  install -m 0644 "$CLIENT"/{iron-remote-desktop.js,iron-remote-desktop-rdp.js,BUILD-INFO,SHA256SUMS} "$1/assets/upstream/"
+  (cd "$1/assets/upstream" && sha256sum --check SHA256SUMS)
+}
+
 NAME=pod-desk-$VER-linux-amd64
 mkdir -p "$STAGE/$NAME/bin" "$STAGE/$NAME/share/pod-desk/web" "$STAGE/$NAME/share/pod-desk/deploy/linux"
 install -m 0755 "$BIN" "$STAGE/$NAME/bin/pod-desk"
 cp -r "$SRC/web/page/." "$STAGE/$NAME/share/pod-desk/web/"
-# The web client bundle (B1c's web/build-web.sh output), when this commit has one.
-[ -d "$SRC/web/dist" ] && cp -r "$SRC/web/dist/." "$STAGE/$NAME/share/pod-desk/web/assets/"
+install_client "$STAGE/$NAME/share/pod-desk/web"
 cp "$SRC"/deploy/linux/* "$STAGE/$NAME/share/pod-desk/deploy/linux/"
 chmod 0755 "$STAGE/$NAME/share/pod-desk/deploy/linux/desktop.sh"
 # reproducible tar: sorted, fixed owner and mtime (the commit's time)
@@ -83,7 +93,7 @@ if [ "${WINDOWS:-0}" = 1 ]; then
   mkdir -p "$STAGE/$WNAME/web"
   cp "$TARGET/x86_64-pc-windows-msvc/release/pod-desk.exe" "$STAGE/$WNAME/"
   cp -r "$SRC/web/page/." "$STAGE/$WNAME/web/"
-  [ -d "$SRC/web/dist" ] && cp -r "$SRC/web/dist/." "$STAGE/$WNAME/web/assets/"
+  install_client "$STAGE/$WNAME/web"
   mkdir -p "$STAGE/$WNAME/deploy" && cp "$SRC"/deploy/windows/* "$STAGE/$WNAME/deploy/"
   find "$STAGE/$WNAME" -exec touch -h -d "@$mtime" {} +
   (cd "$STAGE" && rm -f "$OUT/$WNAME.zip" && find "$WNAME" | LC_ALL=C sort | zip -X -q "$OUT/$WNAME.zip" -@)

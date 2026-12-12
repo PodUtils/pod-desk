@@ -19,13 +19,16 @@ use crate::config::FrontConfig;
 use crate::guard::{self, Refusal};
 use crate::identity::{self, Caller, WhoisSource};
 use crate::tabs::{self, Tabs};
-use crate::tickets::{Kind, Tickets};
+use crate::tickets::{Desktop, Kind, Tickets};
 
 pub struct App<W> {
     pub cfg: FrontConfig,
     pub whois: W,
     pub localapi: desk_localapi::LocalApi,
     pub tickets: Tickets,
+    // Orders the hand-off and the publication of its generation. An automatic retry must
+    // still match when the fd changes hands, even if its ticket predates another viewer.
+    pub(crate) desktop: tokio::sync::Mutex<String>,
     pub tabs: Tabs,
     pub counters: Counters,
 }
@@ -41,6 +44,12 @@ impl<W: WhoisSource> App<W> {
         let localapi = desk_localapi::LocalApi::new(cfg.localapi.clone());
         let tabs = Tabs::open(cfg.state_dir.join("tabs.json"));
         Self {
+            desktop: tokio::sync::Mutex::new(
+                std::fs::read_to_string(cfg.state_dir.join("desktop-generation"))
+                    .ok()
+                    .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .unwrap_or_default(),
+            ),
             cfg,
             whois,
             localapi,
@@ -123,6 +132,9 @@ async fn whoami<W: WhoisSource>(State(app): State<Arc<App<W>>>, headers: HeaderM
         "rtt_ms": null,
         "machine": app.cfg.machine,
         "audience": app.cfg.audience,
+        "desktop_generation": if cfg!(target_os = "linux") && c.grant.desktop {
+            Some(app.desktop.lock().await.clone())
+        } else { None },
         "os": std::env::consts::OS,
     }))
     .into_response())
@@ -134,6 +146,8 @@ struct TicketReq {
     kind: Kind,
     #[serde(default)]
     tab: Option<String>,
+    #[serde(default)]
+    resume: Option<String>,
 }
 
 async fn ticket<W: WhoisSource>(
@@ -161,6 +175,25 @@ async fn ticket<W: WhoisSource>(
             reason: "bad tab id",
         });
     }
+    let desktop = if req.kind == Kind::Desk && cfg!(target_os = "linux") {
+        Desktop {
+            generation: format!("{:032x}", rand::random::<u128>()),
+            resume: req.resume,
+        }
+    } else if req.resume.is_some() {
+        return Err(Refusal {
+            status: StatusCode::BAD_REQUEST,
+            reason: "unexpected resume",
+        });
+    } else {
+        Desktop::default()
+    };
+    if desktop.resume.is_some() && !desktop.permits(&app.desktop.lock().await) {
+        return Err(Refusal {
+            status: StatusCode::CONFLICT,
+            reason: "desktop superseded",
+        });
+    }
     let key = c.registry_key();
     // Windows: a desk ticket carries agent's one-time password (spec §3.4), fetched before the ticket exists.
     #[cfg(windows)]
@@ -168,7 +201,7 @@ async fn ticket<W: WhoisSource>(
         Kind::Desk => Some(crate::front_windows::desk_credentials().await?),
         Kind::Term => None,
     };
-    let Some((t, exp)) = app.tickets.issue(&key, req.kind, req.tab.clone()) else {
+    let Some((t, exp)) = app.tickets.issue_for(&key, req.kind, req.tab.clone(), desktop.clone()) else {
         return Err(Refusal {
             status: StatusCode::TOO_MANY_REQUESTS,
             reason: "too many live tickets",
@@ -183,7 +216,11 @@ async fn ticket<W: WhoisSource>(
         )
         .into_response());
     }
-    Ok(Json(serde_json::json!({ "ticket": t, "expires": exp })).into_response())
+    let mut response = serde_json::json!({ "ticket": t, "expires": exp });
+    if cfg!(target_os = "linux") && req.kind == Kind::Desk {
+        response["desktop_generation"] = desktop.generation.into();
+    }
+    Ok(Json(response).into_response())
 }
 
 async fn tabs_list<W: WhoisSource>(State(app): State<Arc<App<W>>>, headers: HeaderMap) -> Result<Response, Refusal> {

@@ -1,0 +1,126 @@
+Subject: [PATCH] fix(web): require opt-in before monitoring the clipboard and
+ exchange plain text only
+
+Drop-when: upstream supports a manual initial clipboard mode and plain text filtering.
+---
+ .../src/iron-remote-desktop.svelte             |  4 ++++
+ .../src/services/clipboard.service.ts          | 18 +++++++++++-------
+ 2 files changed, 15 insertions(+), 7 deletions(-)
+
+diff --git a/web-client/iron-remote-desktop/src/iron-remote-desktop.svelte b/web-client/iron-remote-desktop/src/iron-remote-desktop.svelte
+index 559cf7f3..55364144 100644
+--- a/web-client/iron-remote-desktop/src/iron-remote-desktop.svelte
++++ b/web-client/iron-remote-desktop/src/iron-remote-desktop.svelte
+@@ -28,11 +28,13 @@
+         scale,
+         verbose,
+         flexcenter,
++        clipboardauto,
+         module,
+     }: {
+         scale: string;
+         verbose: 'true' | 'false';
+         flexcenter: string;
++        clipboardauto?: 'true' | 'false';
+         module: RemoteDesktopModule;
+     } = $props();
+
+@@ -340,6 +342,8 @@
+             return;
+         }
+         try {
++            // initClipboard installs the session-start observer before the host gets the ready event.
++            remoteDesktopService.setEnableAutoClipboard(clipboardauto === 'true');
+             await clipboardService.initClipboard();
+         } catch (err) {
+             loggingService.error('Clipboard initialization failed: ' + err);
+diff --git a/web-client/iron-remote-desktop/src/services/clipboard.service.ts b/web-client/iron-remote-desktop/src/services/clipboard.service.ts
+index ed714fb9..d4aa54e9 100644
+--- a/web-client/iron-remote-desktop/src/services/clipboard.service.ts
++++ b/web-client/iron-remote-desktop/src/services/clipboard.service.ts
+@@ -140,7 +140,7 @@ export class ClipboardService {
+             } catch {
+                 const isWebKit =
+                     /AppleWebKit\//.test(navigator.userAgent) && !/Chrome|Chromium|Android/.test(navigator.userAgent);
+-                if (isWebKit) {
++                if (isWebKit || !this.remoteDesktopService.autoClipboard) {
+                     // WebKit does not support the "clipboard-read" PermissionName and shows a native
+                     // floating "Paste" confirmation menu whenever navigator.clipboard.read() is called,
+                     // so it must not be probed during initialization or polled in the background.
+@@ -209,6 +209,7 @@ export class ClipboardService {
+
+         try {
+             const mime_formats = this.clipboardDataToRecord(this.clipboardDataToSave);
++            if (!('text/plain' in mime_formats)) return;
+             const clipboard_item = new ClipboardItem(mime_formats);
+             await navigator.clipboard.write([clipboard_item]);
+
+@@ -237,14 +238,14 @@ export class ClipboardService {
+         // We only support one item at a time
+         const item = value[0];
+
+-        if (!item.types.some((type) => type.startsWith('text/') || type.startsWith('image/png'))) {
++        if (!item.types.some((type) => type === 'text/plain')) {
+             // Unsupported types
+-            throwIronError('The clipboard has no data of supported type (text or image).');
++            throwIronError('The clipboard has no plain text.');
+         }
+
+         const clipboardData = new this.module.ClipboardData();
+
+-        for (const kind of item.types) {
++        for (const kind of item.types.filter((type) => type === 'text/plain')) {
+             // Get blob
+             const blobIsString = kind.startsWith('text/');
+             const blob = await item.getType(kind);
+@@ -304,6 +305,7 @@ export class ClipboardService {
+
+         for (const item of data.items()) {
+             const mime = item.mimeType();
++            if (mime !== 'text/plain') continue;
+             result[mime] = new Blob([item.value()], { type: mime });
+         }
+
+@@ -315,6 +317,7 @@ export class ClipboardService {
+
+         for (const item of data.items()) {
+             const mime = item.mimeType();
++            if (mime !== 'text/plain') continue;
+             result[mime] = item.value();
+         }
+
+@@ -350,6 +353,7 @@ export class ClipboardService {
+         }
+         try {
+             const mime_formats = this.clipboardDataToRecord(data);
++            if (!('text/plain' in mime_formats)) return;
+             const clipboard_item = new ClipboardItem(mime_formats);
+             this.runWhenWindowFocused(() => {
+                 this.lastReceivedClipboardData = this.clipboardDataToClipboardItemsRecord(data);
+@@ -382,7 +386,7 @@ export class ClipboardService {
+             // We only support one item at a time
+             const item = value[0];
+
+-            if (!item.types.some((type) => type.startsWith('text/') || type.startsWith('image/png'))) {
++            if (!item.types.some((type) => type === 'text/plain')) {
+                 // Unsupported types
+                 return;
+             }
+@@ -395,7 +399,7 @@ export class ClipboardService {
+             //
+             // For monitoring loop approach we also can't drop this logic, as it will result in
+             // very frequent network activity.
+-            for (const kind of item.types) {
++            for (const kind of item.types.filter((type) => type === 'text/plain')) {
+                 // Get blob
+                 const blobIsString = kind.startsWith('text/');
+
+@@ -536,7 +540,7 @@ export class ClipboardService {
+     // This function is required to retrieve the text data from the `ClipboardData`.
+     private ffRetrieveTextData(data: ClipboardData): string {
+         for (const item of data.items()) {
+-            if (item.mimeType().startsWith('text/')) {
++            if (item.mimeType() === 'text/plain') {
+                 const value = item.value();
+                 if (typeof value === 'string') return value;
+             }

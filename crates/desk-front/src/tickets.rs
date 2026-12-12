@@ -21,8 +21,22 @@ pub enum Kind {
     Term,
 }
 
+/// An opaque version of the desktop for ordering browser retries. Never a credential.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Desktop {
+    pub generation: String,
+    pub resume: Option<String>,
+}
+
+impl Desktop {
+    pub(crate) fn permits(&self, generation: &str) -> bool {
+        self.resume.as_deref().is_none_or(|old| old == generation)
+    }
+}
+
 #[derive(Debug)]
 struct Entry {
+    desktop: Desktop,
     key: String,
     kind: Kind,
     tab: Option<String>,
@@ -37,6 +51,16 @@ pub struct Tickets {
 impl Tickets {
     /// Issues a ticket for `key` (the caller's registry key: `tailnet:LOGIN`). Returns (ticket, expiry unix s).
     pub fn issue(&self, key: &str, kind: Kind, tab: Option<String>) -> Option<(String, u64)> {
+        self.issue_for(key, kind, tab, Desktop::default())
+    }
+
+    pub(crate) fn issue_for(
+        &self,
+        key: &str,
+        kind: Kind,
+        tab: Option<String>,
+        desktop: Desktop,
+    ) -> Option<(String, u64)> {
         let mut raw = [0u8; 32];
         rand::fill(&mut raw);
         let t = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
@@ -48,6 +72,7 @@ impl Tickets {
         m.insert(
             t.clone(),
             Entry {
+                desktop,
                 key: key.to_string(),
                 kind,
                 tab,
@@ -65,11 +90,13 @@ impl Tickets {
     /// Takes a ticket: true only once, within 60 s, for the same caller, kind and tab. A ticket presented
     /// with the wrong binding is burnt too (no second try).
     pub fn take(&self, ticket: &str, key: &str, kind: Kind, tab: Option<&str>) -> bool {
+        self.consume(ticket, key, kind, tab).is_some()
+    }
+
+    pub(crate) fn consume(&self, ticket: &str, key: &str, kind: Kind, tab: Option<&str>) -> Option<Desktop> {
         let mut m = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(e) = m.remove(ticket) else {
-            return false;
-        };
-        e.issued.elapsed() < TTL && e.key == key && e.kind == kind && e.tab.as_deref() == tab
+        let e = m.remove(ticket)?;
+        (e.issued.elapsed() < TTL && e.key == key && e.kind == kind && e.tab.as_deref() == tab).then_some(e.desktop)
     }
 
     pub fn live(&self) -> usize {

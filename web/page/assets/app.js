@@ -2,11 +2,11 @@
 // No login form: the server knows the Tailscale user (tailscale serve headers) and hands out a
 // single-use ticket, which travels as the RDCleanPath proxy token. Reconnects by itself, so a
 // reload or a browser crash just reattaches to the same running desktop.
-// ?engine=upstream|pwthin  ?hidpi=1  ?size=WxH  ?log=DEBUG  ?noauto=1
+// ?hidpi=1  ?size=WxH  ?noauto=1
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const engine = params.get('engine') || 'upstream';
+const engine = 'upstream';
 
 // ---- instrumentation (read by the measurement driver) ----
 const stats = (window.h264stats = {
@@ -97,21 +97,36 @@ async function loadEngine() {
     const base = new URL(`./${engine}/`, import.meta.url);
     await import(new URL('iron-remote-desktop.js', base).href);
     rdp = await import(new URL('iron-remote-desktop-rdp.js', base).href);
-    if (typeof rdp.init === 'function') await rdp.init(params.get('log') || 'WARN');
+    if (typeof rdp.init === 'function') await rdp.init('WARN');
 }
 
+// The front changes this generation only when it hands a desktop to the session. A
+// disconnected viewer may retry its own desktop, never automatically take a newer one.
+let eligible = null;
+const superseded = Symbol('superseded');
 async function connectOnce() {
-    // JSON-only POST, same origin (the front refuses anything else, spec §3.5); the login comes from /api/whoami.
+    const identity = await fetch('./api/whoami');
+    if (!identity.ok) throw new Error('Cannot verify desktop access');
+    const me = await identity.json();
+    const current = me.desktop_generation;
+    if (eligible && !eligible.includes(current)) return superseded;
     const r = await fetch('./api/ticket', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'desk' }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'desk', resume: eligible ? current : undefined }),
     });
+    if (r.status === 409) return superseded;
     if (!r.ok) throw new Error(`ticket: HTTP ${r.status} ${await r.text()}`);
-    const { ticket } = await r.json();
-    const me = await fetch('./api/whoami').then((x) => (x.ok ? x.json() : {})).catch(() => ({}));
+    const { ticket, user, password, desktop_generation: next } = await r.json();
+    // If transport fails during the handshake, its hand-off may or may not have happened.
+    if (next) eligible = [current, next];
     $('who').textContent = me.login || '';
     stats.connectStart = performance.now(); stats.firstFrameMs = null;
 
     const el = document.createElement('iron-remote-desktop');
+    // The component registers the clipboard observer before 'ready'. Never mount an older
+    // (auto-sync by default) bundle. Only an affirmative decision for this connection opts in.
+    if (!('clipboardauto' in el)) throw new Error('This client needs the clipboard policy update');
+    el.setAttribute('clipboardauto', me.audience === 'private' ? 'true' : 'false');
     el.setAttribute('scale', 'fit');
     el.setAttribute('flexcenter', 'true');
     el.style.cssText = 'display:block;width:100%;height:100%';
@@ -124,12 +139,14 @@ async function connectOnce() {
     stats.desktop = size;
     const ws = new URL('./rdp', location.href);
     ws.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const windows = me.os === 'windows';
+    if (windows && (!user || !password)) throw new Error('Missing Windows session credentials');
     const b = ui.configBuilder()
         .withDestination('desktop')
         .withProxyAddress(ws.href)
         .withAuthToken(ticket)
         .withDesktopSize(size)
-        .withExtension(rdp.credentialsCallback(() => ({ username: me.login || 'agent', password: 'ticket' })))
+        .withExtension(rdp.credentialsCallback(() => windows ? { username: user, password } : { username: 'agent', password: 'ticket' }))
         .withExtension(rdp.displayControl(true));
     if (rdp.gfxH264) b.withExtension(rdp.gfxH264(true));
     // The client fork's options (web/patches/README.md): Windows (TermService) wants AVC_THIN_CLIENT (C-1);
@@ -143,32 +160,44 @@ async function connectOnce() {
         b.withExtension(rdp.audioPlayback(new rdp.AudioPlayer(audioCtx).callback));
     } else if (rdp.audioPlayback) b.withExtension(rdp.audioPlayback(onAudio));
     const session = await ui.connect(b.build());
+    if (next) eligible = [next];
     stats.state = 'connected'; stats.connects++; stats.connectedAt = Date.now();
     setStatus('');
     ui.setVisibility(true);
-    // Clipboard (spec §3.2, §3.5): text only. Local -> remote by itself only on the operator's own machines
-    // (audience private); on shared machines only through the Paste button. Unknown audience: no auto-sync.
-    try { ui.setEnableClipboard?.(true); ui.setEnableAutoClipboard?.(me.audience === 'private'); } catch { /* */ }
     const end = await session.run();
     return end.reason?.() ?? 'ended';
 }
 
 async function loop() {
     setStatus('Loading the RDP engine…');
-    await loadEngine();
+    try { await loadEngine(); } catch {
+        stats.state = 'error';
+        setStatus('Could not load the desktop client. Reload or open Terminal.');
+        return;
+    }
+    await reconnect();
+}
+
+async function reconnect() {
     for (;;) {
         stats.state = 'connecting';
         setStatus('Connecting…');
         try {
             const why = await connectOnce();
+            if (why === superseded) {
+                $('btnReconnect').textContent = 'Take control';
+                setStatus('Another viewer took control. Click Take control to reconnect.');
+                stats.state = 'superseded';
+                return;
+            }
             stats.state = 'ended';
             setStatus(`Session ended (${why}). Reconnecting…`);
         } catch (err) {
             stats.state = 'error'; stats.error = describe(err);
             setStatus(`Error: ${stats.error}\nRetrying…`);
-            console.error(err);
         }
         ui = null;
+        $('screen').replaceChildren();
         if (params.get('noauto') === '1') return;
         await new Promise((r) => setTimeout(r, 1500));
     }
@@ -176,7 +205,12 @@ async function loop() {
 
 $('btnPaste').onclick = () => ui?.sendClipboardData?.().catch((e) => setStatus(`Paste: ${describe(e)}`));
 $('btnFull').onclick = () => document.documentElement.requestFullscreen?.();
-$('btnReconnect').onclick = () => ui?.shutdown();
+$('btnReconnect').onclick = () => {
+    if (stats.state !== 'superseded') return ui?.shutdown();
+    eligible = null;
+    $('btnReconnect').textContent = 'Reconnect';
+    reconnect();
+};
 let resizeTimer = null;
 window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);

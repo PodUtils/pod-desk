@@ -14,6 +14,12 @@ scp pod-desk-COMMIT.bundle ubuntu@BED:pod-desk-build/
 ssh ubuntu@BED 'bash -s' < deploy/build/build.sh ...   # or run the copy in the cloned source
 ```
 
+The client build on the bed needs Node 22+, npm and rustup. For a fresh bed run
+`BUILD_WEB_WORK=$HOME/pod-desk-build/web-release ra-lock s timeout 1500 nice -n 10 bash web/build-web.sh --setup`
+from the same source commit first. That work directory belongs exclusively to the build helper, which resets
+the IronRDP clone. The release script builds the pinned client with its patches, verifies SHA256SUMS, and
+installs the same two JS modules in both packages under `web/assets/upstream/`. A missing client aborts the build.
+
 Then on the PC: `state/artifacts/pod-desk/VERSION/` gets the tarball, `SHA256SUMS` and the bundle.
 
 The Windows zip: `WINDOWS=1 build.sh ...` cross-compiles `pod-desk.exe` with `cargo xwin` for
